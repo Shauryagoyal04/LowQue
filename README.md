@@ -1,0 +1,145 @@
+# Lowque
+
+A free daily game: everyone picks one positive whole number per round, and the **lowest number
+picked by exactly one player** wins. Picking closes at 23:00 IST and the results are revealed every
+night at 23:11 IST. The winner gets 1,000 coins and the winner banner for a day, the next nine
+solo numbers get 100 coins each, and every other solo number gets 10. Coins only buy avatar
+items. They can't be bought, cashed out or transferred.
+
+The full product and API contract is in [`SPEC.md`](SPEC.md). Backend details are in
+[`backend/README.md`](backend/README.md).
+
+```
+lowque/
+  backend/    Fastify 5 + TypeScript + better-sqlite3 (port 8787), vitest
+  frontend/   Vite 6 + React 19 + TypeScript (port 5173, proxies /api -> 8787), vitest
+  e2e/        Playwright end-to-end tests (real browser, real backend)
+```
+
+## Prerequisites
+
+- Node.js 22 or newer (and npm 10+)
+- A C/C++ toolchain only if `better-sqlite3` has no prebuilt binary for your platform
+
+## Setup
+
+```bash
+npm install                                   # installs both workspaces
+cp backend/.env.example backend/.env          # then edit SESSION_SECRET and ADMIN_TOKEN
+cp frontend/.env.example frontend/.env        # leave VITE_GOOGLE_CLIENT_ID empty for dev sign-in
+npm run seed                                  # optional: 40 fake players, 14 revealed rounds
+npm run dev                                   # backend on :8787 and frontend on :5173
+```
+
+Open http://localhost:5173. With `DEV_AUTH=1` and no Google client ID, "Save with Google" opens a
+dev sign-in form where any email signs you in. Use this only for local work.
+
+## Testing
+
+```bash
+npm test               # backend + frontend unit tests (vitest)
+npm run test:e2e       # Playwright end-to-end tests (starts its own backend + Vite)
+npm run test:all       # both
+npm run build          # type-check + build backend (dist/) and frontend (frontend/dist/)
+```
+
+- `backend/test/contract.test.ts` checks the exact JSON keys of every endpoint against SPEC
+  section 7, so any drift between the backend and the frontend shows up there first.
+- The e2e suite (`playwright.config.ts`, `e2e/*.spec.ts`) starts the backend with a seeded temp
+  SQLite DB, `DEV_AUTH=1`, `FAKE_NOW` and the test-only clock endpoint on port 8788. It also starts
+  the Vite dev server on port 5174, with its `/api` proxy pointed at that backend, so cookies work
+  the same way as in local dev. The tests use a 390x844 mobile viewport and save a screenshot of
+  each screen to `e2e/screenshots/`.
+- Browser: Playwright's own Chromium is used when it is installed (`npx playwright install
+  chromium`). If it is not installed, the config falls back to a system Chrome at
+  `/usr/bin/google-chrome`. To use a different browser, set `PW_CHROME_PATH=/path/to/chrome`.
+- Ports can be changed with `E2E_API_PORT` / `E2E_WEB_PORT`.
+
+### Trying different phases by hand (FAKE_NOW)
+
+The backend reads the time from `FAKE_NOW` (an ISO instant) when it is set. IST is UTC+05:30.
+
+| FAKE_NOW (UTC)           | IST            | What you see                                    |
+|--------------------------|----------------|-------------------------------------------------|
+| `2026-12-14T10:00:00Z`   | 15:30          | pick view (keypad), banner = last night's winner |
+| `2026-12-14T17:35:00Z`   | 23:05          | closed: countdown to the 23:11 reveal           |
+| `2026-12-14T17:45:00Z`   | 23:15          | results first, then "PICK FOR TOMORROW"         |
+| `2026-12-14T18:35:00Z`   | 00:05 (15 Dec) | pick view for the new day                       |
+
+```bash
+# in backend/.env (or inline), then reseed so the data lines up with that time:
+FAKE_NOW=2026-12-14T17:45:00Z npm run seed
+FAKE_NOW=2026-12-14T17:45:00Z npm run dev
+```
+
+The frontend countdowns use the server's `now`, so they stay correct with a fake clock.
+
+## Environment variables
+
+Backend (`backend/.env`):
+
+| var | meaning |
+|---|---|
+| `PORT` | HTTP port (default 8787) |
+| `DATABASE_PATH` | SQLite file (default `./data/lowque.db`; `:memory:` works for experiments) |
+| `SESSION_SECRET` | signs the `lq_sid` session cookie. **Required in production**: a random string of 32+ characters |
+| `GOOGLE_CLIENT_ID` | Google OAuth Web client ID. If it is empty, `/api/auth/google` returns 501 |
+| `ADMIN_TOKEN` | value for the `x-admin-token` header on `POST /api/admin/banner/hide` |
+| `DEV_AUTH` | `1` enables `POST /api/auth/dev` (fake sign-in). It is always off when `NODE_ENV=production` |
+| `CORS_ORIGIN` | allowed browser origins, comma-separated (only matters if the frontend is on a different origin) |
+| `FAKE_NOW` | freeze the clock at an ISO instant (testing only) |
+| `TRUST_PROXY` | which hops may set `X-Forwarded-For` for the per-IP rate limit. Empty = loopback + private networks |
+| `NODE_ENV` | `production` turns on secure cookies, forces dev sign-in off and checks the secrets; `test` turns the rate limit off |
+
+Frontend (`frontend/.env`):
+
+| var | meaning |
+|---|---|
+| `VITE_GOOGLE_CLIENT_ID` | the same Google OAuth Web client ID. If it is empty, the dev sign-in form is shown |
+
+## Keys you need for production
+
+1. **Google OAuth client ID** (`GOOGLE_CLIENT_ID` and `VITE_GOOGLE_CLIENT_ID`, same value):
+   1. Go to https://console.cloud.google.com/, then create or select a project.
+   2. Open *APIs & Services > OAuth consent screen* (in the newer console this is
+      *Google Auth Platform > Branding / Audience*). Choose **External**, then enter the app name
+      (Lowque), a support email and a developer contact email. The default scopes
+      (`openid`, `email`, `profile`) are all the app needs. Publish the app, or add test users
+      while it is in testing.
+   3. Open *APIs & Services > Credentials > Create credentials > OAuth client ID* (or
+      *Google Auth Platform > Clients > Create client*) and choose **Web application**.
+   4. Under **Authorised JavaScript origins**, add `http://localhost:5173` and your production
+      origin, for example `https://lowque.example.com`. Google Identity Services ID tokens do not
+      need redirect URIs.
+   5. Copy the client ID (`1234-abc.apps.googleusercontent.com`) into both env files. The backend
+      checks each ID token's signature and audience against it. No client secret is needed.
+2. **`SESSION_SECRET`**: for example `node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"`.
+   If you change it, everyone is signed out (guests lose their sessions).
+3. **`ADMIN_TOKEN`**: another long random string. Moderators hide a banner or message with:
+   ```bash
+   curl -X POST https://lowque.example.com/api/admin/banner/hide \
+     -H 'content-type: application/json' -H "x-admin-token: $ADMIN_TOKEN" \
+     -d '{"roundId":"2026-12-14","what":"message"}'   # or "banner"
+   ```
+
+## Deployment notes
+
+- **Single instance.** All state is in one SQLite file (WAL mode), and the rate limiter is in
+  memory. Run exactly one backend process, and put `DATABASE_PATH` on a persistent disk. Back up
+  the `.db` file together with its `-wal` file, or use `sqlite3 lowque.db ".backup out.db"`.
+- **Same origin behind HTTPS.** Serve `frontend/dist/` and proxy `/api` to the backend from one
+  HTTPS origin (nginx, Caddy, or a platform router). The session cookie is `SameSite=Lax` and
+  `Secure` in production, so it needs HTTPS and the same site. If the proxy is not on loopback or a
+  private network, set `TRUST_PROXY` to its address so the per-IP rate limit sees real client IPs.
+- Build and run:
+  ```bash
+  npm ci && npm run build
+  NODE_ENV=production npm start -w backend   # runs backend/dist/index.js in backend/, reading backend/.env
+  ```
+  Don't set `DEV_AUTH`, `FAKE_NOW` or `E2E_TEST_CONTROL` in production. Dev auth and the test
+  routes are refused under `NODE_ENV=production` anyway.
+- Settlement runs on every API request and every 30 s, and it is idempotent, so a restart around
+  23:11 IST is safe.
+- Add the production origin to the Google client's authorised JavaScript origins, or the Google
+  button will not load.
+# LowQue
