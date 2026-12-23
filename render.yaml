@@ -1,6 +1,6 @@
-# Render Blueprint: the Lowque API as one free web service (database: Neon Postgres).
+# Render Blueprint: the Lowque website (free static site) + API (free web service). Database: Neon Postgres.
 # Render dashboard → New → Blueprint → pick this repo. Fill in the `sync: false` values when asked.
-# The frontend is NOT deployed here (it lives on GitHub Pages).
+# Website: https://lowque.onrender.com   API: https://lowque-api.onrender.com
 services:
   - type: web
     name: lowque-api
@@ -38,3 +38,34 @@ services:
       # Check the "remoteAddress" in the request logs after deploying; see backend/README.md.
       - key: TRUST_PROXY
         value: "3"
+
+  # The website: a free static site (served from Render's CDN, never sleeps).
+  - type: web
+    name: lowque
+    runtime: static
+    buildCommand: npm ci && npm run build -w frontend
+    staticPublishPath: frontend/dist
+    # Single-page app: send every path (/stats, /glow-up, /results/...) to index.html.
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html
+    headers:
+      - path: /assets/*
+        name: Cache-Control
+        value: public, max-age=31536000, immutable
+      - path: /index.html
+        name: Cache-Control
+        value: no-cache
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      # The API service's public URL (no trailing slash, no /api). Change it if Render gave the API a different URL.
+      - key: VITE_API_BASE
+        value: https://lowque-api.onrender.com
+      # Google OAuth web client id (not a secret).
+      - key: VITE_GOOGLE_CLIENT_ID
+        value: 604338395028-l80k95jiqsqet4t1vr4g50noqiuhokcf.apps.googleusercontent.com
+      # Served from the domain root.
+      - key: VITE_BASE_PATH
+        value: /

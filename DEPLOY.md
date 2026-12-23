@@ -2,101 +2,85 @@
 
 | Part | Where | Cost |
 |---|---|---|
-| Website (frontend) | GitHub Pages: https://shauryagoyal04.github.io/LowQue/ | Free |
-| Game server (backend) | Render free web service (Singapore) | Free |
+| Website (frontend) | Render static site: https://lowque.onrender.com | Free, never sleeps |
+| Game server (backend) | Render web service: https://lowque-api.onrender.com (Singapore) | Free, sleeps after 15 idle minutes |
 | Database | Neon Postgres (AWS Singapore) | Free |
 
-You need: the Neon **pooled** connection string, the Google client ID
-`604338395028-l80k95jiqsqet4t1vr4g50noqiuhokcf.apps.googleusercontent.com`, and a Render account signed in with GitHub.
+Both Render services are defined in `render.yaml` (a Render Blueprint). Every push to `main` redeploys them.
 
 Never commit the Neon connection string or paste it anywhere public. It only goes into Render.
 
 ---
 
-## 1. Push the code
+## 1. Create (or update) the Blueprint
 
-```bash
-cd ~/Developer/Practice/lowque
-git add .
-git commit -m "Deploy setup: Postgres, tokens, GitHub Pages, Render"
-git push
-```
+- **First time:** Render → **New** → **Blueprint** → pick the `LowQue` repo.
+- **Already created the API from the Blueprint:** push the latest code, then open the Blueprint in Render (**Blueprints** in the left menu) and click **Manual sync** if it doesn't sync by itself. Render adds the new `lowque` static site.
 
-The push starts the **Deploy frontend to GitHub Pages** workflow. Its first run will build a site that can't reach a server yet. That's expected; you'll re-run it in step 4.
+Values to fill in on the API service (`lowque-api`) when asked:
 
-## 2. Create the server on Render
+| Key | Value |
+|---|---|
+| `DATABASE_URL` | your Neon **pooled** connection string (host contains `-pooler`, ends with `?sslmode=require…`) |
+| `GOOGLE_CLIENT_ID` | `604338395028-l80k95jiqsqet4t1vr4g50noqiuhokcf.apps.googleusercontent.com` |
+| `CORS_ORIGIN` | `https://lowque.onrender.com` |
 
-1. Render dashboard → **New** → **Blueprint**.
-2. Pick the `LowQue` repo. Render reads `render.yaml` and shows a service called `lowque-api`.
-3. Fill in the values it asks for:
+The static site (`lowque`) needs nothing: its values are in `render.yaml`.
 
-   | Key | Value |
-   |---|---|
-   | `DATABASE_URL` | your Neon **pooled** connection string (host contains `-pooler`, ends with `?sslmode=require`) |
-   | `GOOGLE_CLIENT_ID` | `604338395028-l80k95jiqsqet4t1vr4g50noqiuhokcf.apps.googleusercontent.com` |
-   | `CORS_ORIGIN` | `https://shauryagoyal04.github.io` (no `/LowQue`, no trailing slash) |
+**If Render gives a service a different URL** (e.g. `lowque-xyz1.onrender.com` because the name was taken):
+- different website URL → use it in the API's `CORS_ORIGIN` and in Google's authorised origins;
+- different API URL → change `VITE_API_BASE` in the static site's **Environment** tab (saving rebuilds it).
 
-   `ADMIN_TOKEN` is generated for you. `NODE_ENV`, `NODE_VERSION` and `TRUST_PROXY` are already set.
-4. Click **Apply**. The first build takes a few minutes. The database tables are created automatically on first start.
-5. Copy the service URL from the top of the service page, e.g. `https://lowque-api.onrender.com` (Render may add a suffix if the name is taken).
-6. Open `<service URL>/api/health`. You should see `{"ok":true,"db":true}`.
+## 2. Check it
+
+1. `https://lowque-api.onrender.com/api/health` → `{"ok":true,"db":true}`.
+2. Open **https://lowque.onrender.com** and play. The first visit after 15 quiet minutes takes up to a minute while the server wakes; the page shows "waking up the server…" and retries by itself.
 
 Do **not** run the seed script against Neon: it fills the database with fake players. The real game starts empty, and the first winner appears after the first 11:11 PM reveal.
 
-## 3. Check Google sign-in settings
+## 3. Google sign-in
 
-In Google Cloud Console → **APIs & Services → Credentials** → your OAuth client:
+Google Cloud Console → **APIs & Services → Credentials** → your OAuth client:
 
-- **Authorised JavaScript origins** contains `https://shauryagoyal04.github.io` (and `http://localhost:5173` for local testing).
-- **OAuth consent screen**: while it is in *Testing*, only the Gmail addresses under **Test users** can sign in. Add yours. Click **Publish app** when you want everyone to be able to sign in.
+- **Authorised JavaScript origins**: `https://lowque.onrender.com` (and `http://localhost:5173` for local testing).
+- **OAuth consent screen**: while it is in *Testing*, only the Gmail addresses under **Test users** can sign in. Click **Publish app** when everyone should be able to.
 
-## 4. Point the website at the server
+## 4. Optional: keep the server awake
 
-1. GitHub repo → **Settings → Pages** → Source: **GitHub Actions** (once).
-2. **Settings → Secrets and variables → Actions → Variables** tab → **New repository variable**, three times:
-
-   | Name | Value |
-   |---|---|
-   | `VITE_API_BASE` | your Render service URL, e.g. `https://lowque-api.onrender.com` |
-   | `VITE_GOOGLE_CLIENT_ID` | `604338395028-l80k95jiqsqet4t1vr4g50noqiuhokcf.apps.googleusercontent.com` |
-   | `VITE_BASE_PATH` | `/LowQue/` |
-
-3. **Actions** tab → **Deploy frontend to GitHub Pages** → **Run workflow**. Wait for the green tick.
-4. Open **https://shauryagoyal04.github.io/LowQue/** and play.
-
-The first visit after 15 quiet minutes takes up to a minute while Render wakes the server. The site shows "waking up the server…" and retries on its own.
+Free web services sleep after 15 minutes without traffic. To skip the one-minute wake-up, create a free monitor at **cron-job.org** or **UptimeRobot** that opens `https://lowque-api.onrender.com/api/health` every 10 minutes. One always-on service fits in Render's 750 free hours a month.
 
 ## 5. After the first deploy
 
-- **Rate-limit check:** in Render → **Logs**, look at the IP address shown for your own requests. If it's your real public IP, `TRUST_PROXY=3` is right. If every request shows the same internal IP, raise it by one; if you can make it show an IP you typed into an `X-Forwarded-For` header, lower it by one. (`backend/README.md` explains this.)
-- **Hide a bad banner message:** copy `ADMIN_TOKEN` from Render → Environment, then:
+- **Rate-limit check:** in Render → `lowque-api` → **Logs**, look at the IP address shown for your own requests. If it's your real public IP, `TRUST_PROXY=3` is right. If every request shows the same internal IP, raise it by one; if you can make it show an IP you typed into an `X-Forwarded-For` header, lower it by one. (`backend/README.md` explains this.)
+- **Hide a bad banner message:** copy `ADMIN_TOKEN` from Render → `lowque-api` → Environment, then:
 
   ```bash
-  curl -X POST https://<service URL>/api/admin/banner/hide \
+  curl -X POST https://lowque-api.onrender.com/api/admin/banner/hide \
     -H "x-admin-token: <ADMIN_TOKEN>" -H "content-type: application/json" \
     -d '{"roundId":"2026-12-22","what":"message"}'
   ```
 
   Use `"what":"banner"` to hide the whole banner.
-- **Every push to `main`** re-tests and redeploys both the website (GitHub Actions) and the server (Render auto-deploy).
+- **Turn off GitHub Pages** if you set it up earlier: repo → Settings → Pages → Source: **None**, or just leave it unused.
 
 ## 6. Adding your own domain later (e.g. lowque.in)
 
-1. **Website:** GitHub repo → Settings → Pages → **Custom domain** → `lowque.in`. At your domain registrar, add the DNS records GitHub shows (A records for the root domain, or a CNAME to `shauryagoyal04.github.io` for `www`). Tick **Enforce HTTPS** once it's available.
-2. **Server:** Render service → Settings → **Custom Domains** → add `api.lowque.in`, then add the CNAME record Render shows at your registrar.
+1. **Website:** Render → `lowque` static site → Settings → **Custom Domains** → add `lowque.in` (and `www.lowque.in`). Add the DNS records Render shows at your registrar.
+2. **Server:** Render → `lowque-api` → Settings → **Custom Domains** → add `api.lowque.in`, and add its CNAME record.
 3. Update settings:
-   - Render `CORS_ORIGIN`: `https://lowque.in,https://www.lowque.in,https://shauryagoyal04.github.io`
-   - GitHub variables: `VITE_API_BASE` = `https://api.lowque.in`, `VITE_BASE_PATH` = `/`
-   - Google OAuth client: add `https://lowque.in` and `https://www.lowque.in` to Authorised JavaScript origins.
-4. Re-run the Pages workflow.
+   - `lowque-api` `CORS_ORIGIN`: `https://lowque.in,https://www.lowque.in,https://lowque.onrender.com`
+   - `lowque` static site `VITE_API_BASE`: `https://api.lowque.in`
+   - Google OAuth client: add `https://lowque.in` and `https://www.lowque.in`.
 
 ## Troubleshooting
 
-- **Site stuck on "waking up the server…" for more than a minute:** usually `CORS_ORIGIN` on Render doesn't exactly match `https://shauryagoyal04.github.io` (browsers report a CORS block as a network error). Also check `VITE_API_BASE` has no typo and the Render service is live.
-- **Google button says the origin isn't allowed:** add the site origin in the OAuth client's Authorised JavaScript origins (changes can take a few minutes).
+- **Site stuck on "waking up the server…" for more than a minute:** usually `CORS_ORIGIN` on `lowque-api` doesn't exactly match the website's URL (browsers report a CORS block as a network error). Also check `VITE_API_BASE` on the static site and that `lowque-api` is live.
+- **Google button says the origin isn't allowed:** add the website URL to the OAuth client's Authorised JavaScript origins (changes can take a few minutes).
 - **Only you can sign in:** the consent screen is still in Testing; add test users or publish it.
+- **`/stats` or `/glow-up` shows "Not Found" when opened directly:** the static site's rewrite rule (`/*` → `/index.html`) is missing; it comes from `render.yaml`, or add it under the site's **Redirects/Rewrites**.
 
 ## Limits of the free setup
 
-- Render free: sleeps after 15 minutes without traffic (about 1 minute to wake) and has 750 free hours a month, enough for one always-on service. Upgrade the plan in Render if cold starts start to annoy players; nothing else changes.
+- Render free web service: sleeps after 15 idle minutes (about 1 minute to wake), 750 free hours a month. Upgrade `lowque-api` to a paid instance if cold starts bother players; nothing else changes.
+- Render static site: free, served from a CDN, doesn't sleep.
 - Neon free: small storage, which is plenty for this game. The database pauses when idle and wakes in under a second.

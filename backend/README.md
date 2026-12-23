@@ -28,7 +28,7 @@ branch). The schema is created / migrated automatically on startup.
 1. Neon: create a project, copy the **pooled** connection string
    (`postgresql://...-pooler...neon.tech/neondb?sslmode=require&channel_binding=require`).
 2. Render: New → Blueprint → this repo (uses `../render.yaml`). Set `DATABASE_URL`,
-   `CORS_ORIGIN` (e.g. `https://shauryagoyal04.github.io`, later add `,https://your.domain`) and
+   `CORS_ORIGIN` (e.g. `https://lowque.onrender.com`, later add `,https://your.domain`) and
    `GOOGLE_CLIENT_ID` (optional). `ADMIN_TOKEN` is generated; read it in the Render dashboard.
 3. Optional demo data: `DATABASE_URL=... NODE_ENV=production npm run seed -w backend -- --force`
    from your machine (**wipes** the database; refuses without `--force` when NODE_ENV=production).

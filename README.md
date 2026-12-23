@@ -111,12 +111,12 @@ secret in one).
 
 - **Locally** they come from `frontend/.env` (or the shell). Leave `VITE_API_BASE` and
   `VITE_BASE_PATH` empty and `npm run dev` just works through the proxy.
-- **On GitHub Pages** `.github/workflows/pages.yml` builds on every push to `main` and reads
-  them from the repository variables (*Settings > Secrets and variables > Actions > Variables*):
-  `VITE_API_BASE`, `VITE_GOOGLE_CLIENT_ID` and optionally `VITE_BASE_PATH` (defaults to
-  `/LowQue/`). Set *Settings > Pages > Source* to **GitHub Actions**. When you attach a custom
-  domain, set `VITE_BASE_PATH` to `/` and re-run the workflow, and add the new origin to the
-  backend's `CORS_ORIGIN` and to the Google client's authorised JavaScript origins.
+- **On Render** the `lowque` static site in `render.yaml` builds on every push to `main` and
+  sets them in the Blueprint (`VITE_API_BASE`, `VITE_GOOGLE_CLIENT_ID`, `VITE_BASE_PATH=/`).
+  Change them in the static site's *Environment* tab if needed (a change triggers a rebuild).
+  When you attach a custom domain, add the new origin to the backend's `CORS_ORIGIN` and to the
+  Google client's authorised JavaScript origins. The app also still works under a sub-path
+  (e.g. GitHub Pages at `/LowQue/`) by setting `VITE_BASE_PATH`.
 
 How the frontend talks to the backend:
 
@@ -156,8 +156,8 @@ How the frontend talks to the backend:
 
 ## Deployment notes
 
-- **Hosting.** Frontend on GitHub Pages (`.github/workflows/pages.yml`), backend on Render
-  (`render.yaml`), database on Neon Postgres. See `DEPLOY_CONTRACT.md` and `backend/README.md`.
+- **Hosting.** Frontend on a Render static site and backend on a Render web service (both in
+  `render.yaml`), database on Neon Postgres. See `DEPLOY.md` for the step-by-step guide. See `DEPLOY_CONTRACT.md` and `backend/README.md`.
   The backend must list the site's origin in `CORS_ORIGIN`; sessions are bearer tokens, so no
   cookies or same-site setup are involved. The rate limiter is in memory: run one backend process,
   and set `TRUST_PROXY` (Render: `3`) so the per-IP limit sees real client IPs.
