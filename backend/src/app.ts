@@ -1,13 +1,13 @@
 import crypto from 'node:crypto';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
-import cookie from '@fastify/cookie';
 import cors from '@fastify/cors';
 import { OAuth2Client } from 'google-auth-library';
 import { now, resetNow, setNow } from './clock.js';
-import { openDb, type DB } from './db.js';
+import { one, openDb, wipe, type DB } from './db.js';
 import { ApiError, err } from './errors.js';
 import {
   balance,
+  buyItem,
   createPlayer,
   getPlayer,
   hideBanner,
@@ -29,8 +29,18 @@ import { checkBannerMessage, checkDisplayName } from './moderation.js';
 import { settleDue } from './settle.js';
 import { CATALOG, findItem, SLOTS, type Avatar } from './shop.js';
 
-export const SESSION_COOKIE = 'lq_sid';
-const SESSION_MAX_AGE_S = 400 * 24 * 60 * 60;
+/** Response header carrying a new / current session token (see DEPLOY_CONTRACT.md). */
+export const SESSION_HEADER = 'X-Session-Token';
+const TOKEN_RE = /^[A-Za-z0-9_-]{43}$/; // 32 random bytes, base64url
+
+export function newToken(): string {
+  return crypto.randomBytes(32).toString('base64url');
+}
+
+/** Only this hash is stored in the database. */
+export function hashToken(token: string): string {
+  return crypto.createHash('sha256').update(token).digest('hex');
+}
 
 export interface GoogleIdentity {
   sub: string;
@@ -38,12 +48,14 @@ export interface GoogleIdentity {
 }
 
 export interface AppOptions {
+  /** Use this database (caller owns it: it is not closed with the app). */
   db?: DB;
-  databasePath?: string;
-  sessionSecret?: string;
+  /** Otherwise open this one (default env DATABASE_URL; see db.ts resolveDatabaseUrl). */
+  databaseUrl?: string;
   adminToken?: string;
   devAuth?: boolean;
   googleClientId?: string;
+  /** Comma-separated allow-list of browser origins (default env CORS_ORIGIN). */
   corsOrigin?: string;
   rateLimit?: boolean;
   rateLimitMax?: number;
@@ -63,30 +75,45 @@ export interface AppOptions {
 declare module 'fastify' {
   interface FastifyRequest {
     player: PlayerRow;
-    sessionId: string;
+    /** Raw bearer token of the current session (never stored server-side). */
+    sessionToken: string;
+    sessionHash: string;
   }
 }
 
 const PLACEHOLDER_SECRETS = new Set(['change-me', 'change-me-to-a-long-random-string', 'dev-insecure-secret-change-me']);
+
+/** "https://a.github.io/LowQue/, https://lowque.in" → ["https://a.github.io", "https://lowque.in"] */
+export function parseCorsOrigins(v: string): string[] {
+  const out: string[] = [];
+  for (const raw of v.split(',')) {
+    const s = raw.trim();
+    if (!s) continue;
+    let origin = s.replace(/\/+$/, '');
+    try {
+      origin = new URL(s).origin; // an Origin header never has a path or trailing slash
+    } catch {
+      /* keep as typed */
+    }
+    if (!out.includes(origin)) out.push(origin);
+  }
+  return out;
+}
 
 function envBool(v: string | undefined): boolean {
   return v === '1' || v === 'true' || v === 'yes';
 }
 
 export async function buildApp(opts: AppOptions = {}): Promise<FastifyInstance & { db: DB }> {
-  const db = opts.db ?? openDb(opts.databasePath ?? process.env.DATABASE_PATH ?? './data/lowque.db');
   const isProduction = process.env.NODE_ENV === 'production';
-  const sessionSecret = opts.sessionSecret ?? process.env.SESSION_SECRET ?? 'dev-insecure-secret-change-me';
-  if (isProduction && (sessionSecret.length < 32 || PLACEHOLDER_SECRETS.has(sessionSecret))) {
-    throw new Error('SESSION_SECRET must be set to a random string of at least 32 characters in production.');
-  }
+  const db = opts.db ?? (await openDb(opts.databaseUrl));
   let adminToken = opts.adminToken ?? process.env.ADMIN_TOKEN ?? '';
   // A placeholder admin token in production would be guessable: treat it as "admin disabled".
   if (isProduction && (adminToken.length < 16 || PLACEHOLDER_SECRETS.has(adminToken))) adminToken = '';
   // Dev sign-in lets anyone claim any email, so it can never be on in production.
   const devAuth = !isProduction && (opts.devAuth ?? envBool(process.env.DEV_AUTH));
   const googleClientId = opts.googleClientId ?? process.env.GOOGLE_CLIENT_ID ?? '';
-  const corsOrigin = opts.corsOrigin ?? process.env.CORS_ORIGIN ?? 'http://localhost:5173';
+  const corsOrigins = parseCorsOrigins(opts.corsOrigin ?? process.env.CORS_ORIGIN ?? (isProduction ? '' : 'http://localhost:5173'));
   const rateLimitOn = opts.rateLimit ?? process.env.NODE_ENV !== 'test';
   const rateLimitMax = opts.rateLimitMax ?? 60;
   const isProd = isProduction;
@@ -105,17 +132,27 @@ export async function buildApp(opts: AppOptions = {}): Promise<FastifyInstance &
   // Which hops may set X-Forwarded-For (used for the per-IP rate limit). Trusting every hop would
   // let any client dodge the limit with a fake header, so by default only loopback and private
   // networks (a reverse proxy on the same host / platform network) are trusted. TRUST_PROXY can
-  // be "true", "false", or a comma-separated list of IPs/CIDRs/presets (loopback, uniquelocal...).
-  const app = Fastify({ logger: opts.logger ?? false, trustProxy: parseTrustProxy(opts.trustProxy ?? process.env.TRUST_PROXY) }) as unknown as FastifyInstance & {
+  // be "true", "false", a hop count (e.g. "3": trust the 3 nearest hops — what Render needs, see
+  // README), or a comma-separated list of IPs/CIDRs/presets (loopback, uniquelocal...).
+  const trustProxy = parseTrustProxy(opts.trustProxy ?? process.env.TRUST_PROXY) as any;
+  const app = Fastify({ logger: opts.logger ?? false, trustProxy }) as unknown as FastifyInstance & {
     db: DB;
   };
   app.decorate('db', db);
 
-  await app.register(cookie, { secret: sessionSecret });
+  if (isProduction && corsOrigins.length === 0) {
+    app.log.warn('CORS_ORIGIN is empty: browsers on other origins (e.g. GitHub Pages) cannot call this API.');
+  }
+  // Bearer tokens, no cookies: credentials stay off. Unlisted origins get no CORS headers at all.
   await app.register(cors, {
-    origin: corsOrigin.split(',').map((s) => s.trim()),
-    credentials: true,
+    // A function (not the array) so that unlisted origins get no CORS headers whatsoever.
+    origin: (origin: string | undefined, cb: (e: Error | null, o: string | false) => void) =>
+      cb(null, origin && corsOrigins.includes(origin) ? origin : false),
+    credentials: false,
     methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Authorization', 'Content-Type'],
+    exposedHeaders: [SESSION_HEADER],
+    maxAge: 600,
   });
 
   // Tolerate empty JSON bodies (e.g. POST /api/auth/logout with content-type json).
@@ -161,9 +198,10 @@ export async function buildApp(opts: AppOptions = {}): Promise<FastifyInstance &
 
   // ---- per-request: settle, rate limit, session ----
   app.addHook('onRequest', async (req: FastifyRequest, reply: FastifyReply) => {
-    if (!req.url.startsWith('/api/')) return;
+    if (!req.url.startsWith('/api/') || req.method === 'OPTIONS') return;
+    if (req.url === '/api/health' || req.url.startsWith('/api/health?')) return; // fast, no session, no settlement
 
-    settleDue(db, now());
+    await settleDue(db, now());
 
     if (rateLimitOn && req.method === 'POST') {
       const t = Date.now();
@@ -176,62 +214,70 @@ export async function buildApp(opts: AppOptions = {}): Promise<FastifyInstance &
       hits.set(req.ip, list);
     }
 
-    if (req.url === '/api/health' || req.url.startsWith('/api/admin/') || req.url.startsWith('/api/test/')) return;
+    if (req.url.startsWith('/api/admin/') || req.url.startsWith('/api/test/')) return;
 
-    const raw = req.cookies[SESSION_COOKIE];
-    if (raw) {
-      const un = req.unsignCookie(raw);
-      if (un.valid && un.value) {
-        const row = db.prepare('SELECT player_id FROM sessions WHERE id = ?').get(un.value) as { player_id: string } | undefined;
-        const player = row ? getPlayer(db, row.player_id) : undefined;
-        if (player) {
-          req.player = player;
-          req.sessionId = un.value;
-          return;
-        }
+    // Authorization: Bearer <token>. Missing / malformed / unknown → brand-new guest session.
+    const m = /^Bearer\s+(\S+)\s*$/i.exec(req.headers.authorization ?? '');
+    const token = m?.[1];
+    if (token && TOKEN_RE.test(token)) {
+      const hash = hashToken(token);
+      const player = await one<PlayerRow>(
+        db,
+        'SELECT p.* FROM sessions s JOIN players p ON p.id = s.player_id WHERE s.token_hash = $1',
+        [hash],
+      );
+      if (player) {
+        req.player = player;
+        req.sessionToken = token;
+        req.sessionHash = hash;
+        return;
       }
     }
-    newGuestSession(req, reply);
+    await newGuestSession(req, reply);
   });
 
-  function newGuestSession(req: FastifyRequest, reply: FastifyReply) {
+  async function newGuestSession(req: FastifyRequest, reply: FastifyReply) {
     const t = now();
-    const sid = crypto.randomBytes(32).toString('base64url');
-    const player = db.transaction(() => {
-      const p = createPlayer(db, t);
-      db.prepare('INSERT INTO sessions (id, player_id, created_at) VALUES (?, ?, ?)').run(sid, p.id, t.toISOString());
+    const token = newToken();
+    const hash = hashToken(token);
+    const player = await db.tx(async (q) => {
+      const p = await createPlayer(q, t);
+      await q.query('INSERT INTO sessions (token_hash, player_id, created_at) VALUES ($1, $2, $3)', [hash, p.id, t.toISOString()]);
       return p;
-    })();
-    req.player = player;
-    req.sessionId = sid;
-    reply.setCookie(SESSION_COOKIE, sid, {
-      signed: true,
-      httpOnly: true,
-      sameSite: 'lax',
-      secure: isProd,
-      path: '/',
-      maxAge: SESSION_MAX_AGE_S,
     });
+    req.player = player;
+    req.sessionToken = token;
+    req.sessionHash = hash;
+    reply.header(SESSION_HEADER, token);
   }
 
-  const fresh = (req: FastifyRequest): PlayerRow => getPlayer(db, req.player.id)!;
+  const fresh = async (req: FastifyRequest): Promise<PlayerRow> => (await getPlayer(db, req.player.id))!;
   const body = (req: FastifyRequest): Record<string, unknown> =>
     req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? (req.body as Record<string, unknown>) : {};
 
   // ---------------------------------------------------------------- routes
 
-  app.get('/api/health', async () => ({ ok: true }));
+  // Render health check: quick, creates no session, and proves the database answers.
+  app.get('/api/health', async (req, reply) => {
+    try {
+      await db.query('SELECT 1');
+      return { ok: true, db: true };
+    } catch (e) {
+      req.log.error(e, 'health: database ping failed');
+      return reply.status(503).send({ ok: false, db: false });
+    }
+  });
 
-  app.get('/api/state', async (req) => stateView(db, fresh(req), now()));
+  app.get('/api/state', async (req) => stateView(db, await fresh(req), now()));
 
   app.post('/api/pick', async (req, reply) => {
-    const result = submitPick(db, req.player.id, body(req).number, now());
+    const result = await submitPick(db, req.player.id, body(req).number, now());
     return reply.status(201).send(result);
   });
 
   app.get('/api/results/latest', async (req) => {
     const t = now();
-    const id = latestRoundId(db, t);
+    const id = await latestRoundId(db, t);
     if (!id) throw err(404, 'not_revealed', 'No rounds have been revealed yet.');
     return resultsView(db, id, req.player.id, t);
   });
@@ -243,19 +289,19 @@ export async function buildApp(opts: AppOptions = {}): Promise<FastifyInstance &
   app.get('/api/stats', async (req) => statsView(db, req.player.id, now()));
 
   // ---- me ----
-  app.get('/api/me', async (req) => meView(db, fresh(req), now()));
+  app.get('/api/me', async (req) => meView(db, await fresh(req), now()));
 
   app.patch('/api/me', async (req) => {
     const c = checkDisplayName(body(req).displayName);
     if (!c.ok) throw err(400, c.code, c.reason);
-    setDisplayName(db, req.player.id, c.name);
-    return meView(db, fresh(req), now());
+    await setDisplayName(db, req.player.id, c.name);
+    return meView(db, await fresh(req), now());
   });
 
   app.put('/api/me/avatar', async (req) => {
     const b = body(req);
-    const owned = ownedItemIds(db, req.player.id);
-    const current = avatarOf(fresh(req));
+    const owned = await ownedItemIds(db, req.player.id);
+    const current = avatarOf(await fresh(req));
     const next = { ...current } as Avatar;
     for (const slot of SLOTS) {
       const v = b[slot];
@@ -264,53 +310,43 @@ export async function buildApp(opts: AppOptions = {}): Promise<FastifyInstance &
       if (!owned.has(`${slot}:${v}`)) throw err(403, 'not_owned', `You don't own ${slot}:${v}.`);
       next[slot] = v;
     }
-    db.prepare('UPDATE players SET avatar_bg = ?, avatar_face = ?, avatar_hat = ?, avatar_eyes = ? WHERE id = ?').run(
+    await db.query('UPDATE players SET avatar_bg = $1, avatar_face = $2, avatar_hat = $3, avatar_eyes = $4 WHERE id = $5', [
       next.bg,
       next.face,
       next.hat,
       next.eyes,
       req.player.id,
-    );
-    return meView(db, fresh(req), now());
+    ]);
+    return meView(db, await fresh(req), now());
   });
 
   app.get('/api/me/history', async (req) => historyView(db, req.player.id));
 
   // ---- shop ----
   app.get('/api/shop', async (req) => {
-    const p = fresh(req);
-    const owned = ownedItemIds(db, p.id);
+    const p = await fresh(req);
+    const owned = await ownedItemIds(db, p.id);
     return {
       items: CATALOG.map((i) => ({ id: i.id, slot: i.slot, value: i.value, price: i.price, owned: owned.has(i.id) })),
-      coins: balance(db, p.id),
+      coins: await balance(db, p.id),
       coinsPending: !p.google_sub,
       avatar: avatarOf(p),
     };
   });
 
   app.post('/api/shop/buy', async (req) => {
-    const p = fresh(req);
+    const p = await fresh(req);
     if (!p.google_sub) throw err(401, 'sign_in_required', 'Sign in with Google to spend coins.');
     const itemId = body(req).itemId;
     const item = typeof itemId === 'string' ? findItem(itemId) : undefined;
     if (!item) throw err(404, 'unknown_item', 'No such item.');
-    const t = now();
-    db.transaction(() => {
-      if (ownedItemIds(db, p.id).has(item.id)) throw err(409, 'already_owned', 'You already own that.');
-      if (balance(db, p.id) < item.price) throw err(402, 'not_enough_coins', 'Not enough coins.');
-      db.prepare("INSERT INTO coin_tx (player_id, amount, reason, round_id, created_at) VALUES (?, ?, 'purchase', NULL, ?)").run(
-        p.id,
-        -item.price,
-        t.toISOString(),
-      );
-      db.prepare('INSERT INTO owned_items (player_id, item_id, created_at) VALUES (?, ?, ?)').run(p.id, item.id, t.toISOString());
-    })();
-    return { ok: true, itemId: item.id, coins: balance(db, p.id) };
+    const coins = await buyItem(db, p.id, item, now());
+    return { ok: true, itemId: item.id, coins };
   });
 
   // ---- banner ----
   app.post('/api/banner/message', async (req) => {
-    const message = setBannerMessage(db, fresh(req), body(req).message, now(), checkBannerMessage);
+    const message = await setBannerMessage(db, await fresh(req), body(req).message, now(), checkBannerMessage);
     return { ok: true, message };
   });
 
@@ -320,12 +356,24 @@ export async function buildApp(opts: AppOptions = {}): Promise<FastifyInstance &
       throw err(401, 'unauthorized', 'Bad admin token.');
     }
     const b = body(req);
-    hideBanner(db, b.roundId, b.what);
+    await hideBanner(db, b.roundId, b.what);
     return { ok: true };
   });
 
   // ---- auth ----
-  app.post('/api/auth/google', async (req) => {
+  // Sign-in keeps the same token (the session now points at the account), so requests already in
+  // flight with that token stay valid. The token is echoed in the body and X-Session-Token anyway.
+  const signedInReply = async (req: FastifyRequest, reply: FastifyReply) => {
+    const p = (await one<PlayerRow>(
+      db,
+      'SELECT p.* FROM sessions s JOIN players p ON p.id = s.player_id WHERE s.token_hash = $1',
+      [req.sessionHash],
+    ))!;
+    reply.header(SESSION_HEADER, req.sessionToken);
+    return { me: await meView(db, p, now()), token: req.sessionToken };
+  };
+
+  app.post('/api/auth/google', async (req, reply) => {
     if (!googleClientId) throw err(501, 'google_not_configured', 'Google sign-in is not configured.');
     const credential = body(req).credential;
     if (typeof credential !== 'string' || !credential) throw err(400, 'invalid_request', 'Missing credential.');
@@ -335,27 +383,25 @@ export async function buildApp(opts: AppOptions = {}): Promise<FastifyInstance &
     } catch {
       throw err(401, 'invalid_credential', 'Google sign-in failed.');
     }
-    signIn(db, req.sessionId, req.player.id, identity.sub, identity.email, now());
-    const p = db.prepare('SELECT p.* FROM sessions s JOIN players p ON p.id = s.player_id WHERE s.id = ?').get(req.sessionId) as PlayerRow;
-    return { me: meView(db, p, now()) };
+    await signIn(db, req.sessionHash, req.player.id, identity.sub, identity.email, now());
+    return signedInReply(req, reply);
   });
 
-  app.post('/api/auth/dev', async (req) => {
+  app.post('/api/auth/dev', async (req, reply) => {
     if (!devAuth) throw err(404, 'not_found', 'Dev auth is disabled.');
     const email = body(req).email;
     if (typeof email !== 'string' || !/^[^\s@]+@[^\s@]+$/.test(email.trim())) {
       throw err(400, 'invalid_request', 'Expected { email, name }.');
     }
     const e = email.trim().toLowerCase();
-    signIn(db, req.sessionId, req.player.id, `dev:${e}`, e, now());
-    const p = db.prepare('SELECT p.* FROM sessions s JOIN players p ON p.id = s.player_id WHERE s.id = ?').get(req.sessionId) as PlayerRow;
-    return { me: meView(db, p, now()) };
+    await signIn(db, req.sessionHash, req.player.id, `dev:${e}`, e, now());
+    return signedInReply(req, reply);
   });
 
   app.post('/api/auth/logout', async (req, reply) => {
-    db.prepare('DELETE FROM sessions WHERE id = ?').run(req.sessionId);
-    newGuestSession(req, reply);
-    return { me: meView(db, req.player, now()) };
+    await db.query('DELETE FROM sessions WHERE token_hash = $1', [req.sessionHash]);
+    await newGuestSession(req, reply);
+    return { me: await meView(db, req.player, now()), token: req.sessionToken };
   });
 
   // ---- test-only control endpoints (e2e). Never registered in production. ----
@@ -368,29 +414,29 @@ export async function buildApp(opts: AppOptions = {}): Promise<FastifyInstance &
       return { now: now().toISOString() };
     });
     app.post('/api/test/reset', async (req) => {
-      const { wipe } = await import('./db.js');
       hits.clear();
       if (body(req).seed) {
         const { seed } = await import('./seed.js');
-        return { ok: true, ...seed(db, now()) };
+        return { ok: true, ...(await seed(db, now())) };
       }
-      wipe(db);
+      await wipe(db);
       return { ok: true };
     });
   }
 
   app.addHook('onClose', async () => {
-    if (!opts.db) db.close();
+    if (!opts.db) await db.close();
   });
 
   return app;
 }
 
-function parseTrustProxy(v: string | undefined): boolean | string {
+function parseTrustProxy(v: string | undefined): boolean | string | number {
   const t = (v ?? '').trim();
   if (t === '') return 'loopback,linklocal,uniquelocal';
   if (t === 'true') return true;
   if (t === 'false') return false;
+  if (/^\d+$/.test(t)) return Number(t); // number of proxy hops in front of the app
   return t;
 }
 

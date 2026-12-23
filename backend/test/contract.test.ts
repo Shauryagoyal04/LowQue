@@ -3,7 +3,7 @@
 // is caught here first.
 import { describe, expect, it } from 'vitest';
 import { seed } from '../src/seed.js';
-import { ADMIN, Client, at, fakePicks, makeApp, useClockReset } from './helpers.js';
+import { ADMIN, Client, at, fakePicks, makeApp, run, useClockReset } from './helpers.js';
 
 useClockReset();
 
@@ -35,7 +35,7 @@ function expectError(r: { status: number; body: any }, status: number, code: str
 async function seeded(time = '15:30:00.000') {
   at('2026-12-14', time);
   const { app, db } = await makeApp();
-  seed(db, new Date(Date.parse(`2026-12-14T${time}+05:30`)));
+  await seed(db, new Date(Date.parse(`2026-12-14T${time}+05:30`)));
   return { app, db, c: new Client(app) };
 }
 
@@ -44,7 +44,8 @@ describe('contract: SPEC section 7 key sets', () => {
     const { app } = await makeApp();
     const r = await new Client(app).get('/api/health');
     expect(r.status).toBe(200);
-    expect(r.body).toEqual({ ok: true });
+    expect(r.body).toEqual({ ok: true, db: true });
+    expect(r.res.headers['x-session-token']).toBeUndefined();
   });
 
   it('GET /api/state with a winner banner', async () => {
@@ -74,7 +75,7 @@ describe('contract: SPEC section 7 key sets', () => {
     expect(s.banner).toBeNull();
     expect(s.lastRoundId).toBeNull();
 
-    fakePicks(db, '2026-12-13', [3, 3]);
+    await fakePicks(db, '2026-12-13', [3, 3]);
     s = (await c.get('/api/state')).body;
     expect(s.banner).toEqual({ roundId: '2026-12-13', noWinner: true });
 
@@ -108,7 +109,7 @@ describe('contract: SPEC section 7 key sets', () => {
     const { c, db } = await seeded();
     // make sure "mine" is present for this viewer in the latest round
     const me = await c.me();
-    db.prepare("UPDATE picks SET player_id = ? WHERE id = (SELECT MAX(id) FROM picks WHERE round_id = '2026-12-13')").run(me.id);
+    (await run(db, "UPDATE picks SET player_id = ? WHERE id = (SELECT MAX(id) FROM picks WHERE round_id = '2026-12-13')", me.id));
     for (const url of ['/api/results/latest', '/api/results/2026-12-13']) {
       const r = await c.get(url);
       expect(r.status).toBe(200);
@@ -169,7 +170,7 @@ describe('contract: SPEC section 7 key sets', () => {
     expect(s.me).toEqual({ played: 0, wins: 0, bestFinish: null, bestStreak: 0, coinsEarned: 0, uniqueCount: 0, favouriteRange: null });
   });
 
-  it('/api/me family returns the bare me object; /api/auth/* returns { me }', async () => {
+  it('/api/me family returns the bare me object; /api/auth/* returns { me, token }', async () => {
     const { c } = await seeded();
     expectMe((await c.get('/api/me')).body);
     expectMe((await c.patch('/api/me', { displayName: 'ContractKid' })).body);
@@ -177,15 +178,17 @@ describe('contract: SPEC section 7 key sets', () => {
 
     for (const r of [await c.post('/api/auth/dev', { email: 'contract@example.com', name: 'x' }), await c.post('/api/auth/logout')]) {
       expect(r.status).toBe(200);
-      expect(keys(r.body)).toEqual(['me']);
+      expect(keys(r.body)).toEqual(['me', 'token']);
       expectMe(r.body.me);
+      expect(r.body.token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      expect(r.res.headers['x-session-token']).toBe(r.body.token);
     }
   });
 
   it('GET /api/me/history', async () => {
     const { c, db } = await seeded();
     const me = await c.me();
-    db.prepare("UPDATE picks SET player_id = ? WHERE id = (SELECT MAX(id) FROM picks WHERE round_id = '2026-12-12')").run(me.id);
+    (await run(db, "UPDATE picks SET player_id = ? WHERE id = (SELECT MAX(id) FROM picks WHERE round_id = '2026-12-12')", me.id));
     const h = (await c.get('/api/me/history')).body;
     expect(h).toHaveLength(1);
     expect(keys(h[0])).toEqual(sorted('roundId', 'number', 'count', 'tier', 'coins'));

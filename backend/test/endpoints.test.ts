@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { buildApp } from '../src/app.js';
 import { seed } from '../src/seed.js';
 import { ist } from '../src/time.js';
-import { Client, at, fakePicks, makeApp, openDb, useClockReset } from './helpers.js';
+import { Client, at, fakePicks, freshDb, get, makeApp, rows, useClockReset } from './helpers.js';
 
 useClockReset();
 
@@ -45,7 +45,7 @@ describe('results', () => {
     const me = new Client(app);
     at('2026-12-13', '10:00:00.000');
     // crowd: 1 x3, 2 x2, 4 unique, 6 unique, 60, 70 (over50), my 2
-    fakePicks(db, '2026-12-13', [1, 1, 1, 2, 4, 6, 60, 70, 70]);
+    await fakePicks(db, '2026-12-13', [1, 1, 1, 2, 4, 6, 60, 70, 70]);
     await me.post('/api/pick', { number: '2' });
     return { app, db, me };
   }
@@ -124,15 +124,15 @@ describe('GET /api/stats', () => {
     const { app, db } = await makeApp();
     const me = new Client(app);
     at('2026-12-11', '10:00:00.000');
-    fakePicks(db, '2026-12-11', [1, 1, 5, 13, 13]); // winner 5
+    await fakePicks(db, '2026-12-11', [1, 1, 5, 13, 13]); // winner 5
     await me.post('/api/pick', { number: 12 }); // rank 2
     at('2026-12-12', '10:00:00.000');
-    fakePicks(db, '2026-12-12', [1, 1, 2, 2, 13]); // winner 13? no, me 3 wins
+    await fakePicks(db, '2026-12-12', [1, 1, 2, 2, 13]); // winner 13? no, me 3 wins
     await me.post('/api/pick', { number: 3 });
     at('2026-12-13', '10:00:00.000');
-    fakePicks(db, '2026-12-13', [1, 1, 1, 3]); // winner 3
+    await fakePicks(db, '2026-12-13', [1, 1, 1, 3]); // winner 3
     at('2026-12-14', '10:00:00.000');
-    fakePicks(db, '2026-12-14', [2]); // open round: must not leak into stats
+    await fakePicks(db, '2026-12-14', [2]); // open round: must not leak into stats
     const s = (await me.get('/api/stats')).body;
     expect(s.mostCrowded).toEqual({ number: 1, count: 3, roundId: '2026-12-13' });
     expect(s.recordLow).toEqual({ number: 3, roundId: '2026-12-12' });
@@ -176,8 +176,8 @@ describe('misc', () => {
   });
 
   it('rate limiting is off by default under NODE_ENV=test', async () => {
-    const db = openDb(':memory:');
-    const app = await buildApp({ db, sessionSecret: 's'.repeat(32) });
+    const db = await freshDb();
+    const app = await buildApp({ db });
     for (let i = 0; i < 65; i++) {
       const r = await app.inject({ method: 'POST', url: '/api/auth/logout' });
       expect(r.statusCode).toBe(200);
@@ -187,20 +187,20 @@ describe('misc', () => {
   it('seed creates 14 revealed rounds incl. one with no winner', async () => {
     const t = ist('2026-12-14', '15:00:00.000');
     at('2026-12-14', '15:00:00.000');
-    const db = openDb(':memory:');
-    const res = seed(db, t);
+    const db = await freshDb();
+    const res = await seed(db, t);
     expect(res.players).toBe(40);
     expect(res.rounds).toHaveLength(14);
-    const rounds = db.prepare('SELECT * FROM rounds ORDER BY id').all() as any[];
+    const rounds = (await rows(db, 'SELECT * FROM rounds ORDER BY id')) as any[];
     expect(rounds).toHaveLength(14);
     expect(rounds.at(-1).id).toBe('2026-12-13');
     expect(rounds.filter((r) => r.winning_number === null)).toHaveLength(1);
     expect(rounds.every((r) => r.players > 10)).toBe(true);
     // re-runnable
-    seed(db, t);
-    expect((db.prepare('SELECT COUNT(*) c FROM rounds').get() as any).c).toBe(14);
-    expect((db.prepare('SELECT COUNT(*) c FROM players').get() as any).c).toBe(40);
-    const app = await buildApp({ db, sessionSecret: 's'.repeat(32) });
+    await seed(db, t);
+    expect(((await get(db, 'SELECT COUNT(*) c FROM rounds')) as any).c).toBe(14);
+    expect(((await get(db, 'SELECT COUNT(*) c FROM players')) as any).c).toBe(40);
+    const app = await buildApp({ db });
     const r = await app.inject({ method: 'GET', url: '/api/results/latest' });
     expect(r.statusCode).toBe(200);
     expect(r.json().roundId).toBe('2026-12-13');

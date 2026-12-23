@@ -1,0 +1,40 @@
+# Render Blueprint: the Lowque API as one free web service (database: Neon Postgres).
+# Render dashboard → New → Blueprint → pick this repo. Fill in the `sync: false` values when asked.
+# The frontend is NOT deployed here (it lives on GitHub Pages).
+services:
+  - type: web
+    name: lowque-api
+    runtime: node
+    plan: free
+    # Same region as the Neon database (AWS Singapore) so queries stay fast.
+    region: singapore
+    # Whole repo is checked out; npm workspaces + the root package-lock.json install everything.
+    # --include=dev because NODE_ENV=production would otherwise skip TypeScript (needed to build).
+    buildCommand: npm ci --include=dev && npm run build -w backend
+    startCommand: npm run start -w backend
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: NODE_ENV
+        value: production
+      # Neon connection string (pooled is fine), e.g.
+      # postgresql://user:pass@ep-xxx-pooler.region.aws.neon.tech/neondb?sslmode=require&channel_binding=require
+      - key: DATABASE_URL
+        sync: false
+      # Google OAuth web client id (leave empty to keep Google sign-in off: /api/auth/google → 501).
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      # Comma-separated browser origins allowed to call the API (scheme + host, no path), e.g.
+      # https://shauryagoyal04.github.io,https://lowque.in
+      - key: CORS_ORIGIN
+        sync: false
+      # Random secret for POST /api/admin/banner/hide (header x-admin-token). Shown in the dashboard.
+      - key: ADMIN_TOKEN
+        generateValue: true
+      # Render's edge adds proxy hops in front of the app and only appends to X-Forwarded-For
+      # (it never strips a client-supplied value). Trusting exactly that many hops makes req.ip
+      # the real visitor (for the per-IP rate limit) while a forged header is ignored.
+      # Check the "remoteAddress" in the request logs after deploying; see backend/README.md.
+      - key: TRUST_PROXY
+        value: "3"

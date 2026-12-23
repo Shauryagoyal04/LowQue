@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Client, at, makeApp, useClockReset } from './helpers.js';
+import { Client, at, makeApp, rows, useClockReset } from './helpers.js';
 
 useClockReset();
 
@@ -54,7 +54,7 @@ describe('shop', () => {
     const r = await c.post('/api/shop/buy', { itemId: 'hat:crown' });
     expect(r.status).toBe(200);
     expect(r.body.coins).toBe(700);
-    const tx = db.prepare("SELECT amount FROM coin_tx WHERE reason = 'purchase'").all();
+    const tx = (await rows(db, "SELECT amount FROM coin_tx WHERE reason = 'purchase'"));
     expect(tx).toEqual([{ amount: -300 }]);
     const again = await c.post('/api/shop/buy', { itemId: 'hat:crown' });
     expect(again.status).toBe(409);

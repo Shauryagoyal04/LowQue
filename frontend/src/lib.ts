@@ -64,17 +64,29 @@ export function myResultLine(mine: Results['mine']): string {
   return `You said ${formatCoins(mine.number)}. So did ${numberWord(others)} other${others === 1 ? '' : 's'}.`;
 }
 
+/** React Router basename for Vite's BASE_URL ('/LowQue/' -> '/LowQue', '/' -> '/'). */
+export function routerBasename(baseUrl: string = import.meta.env.BASE_URL): string {
+  const trimmed = baseUrl.replace(/\/+$/, '');
+  return trimmed === '' || trimmed === '.' ? '/' : trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+}
+
+/** Public URL of the app's home page, e.g. https://shauryagoyal04.github.io/LowQue/. */
+export function siteUrl(baseUrl: string = import.meta.env.BASE_URL): string {
+  const base = routerBasename(baseUrl);
+  return `${window.location.origin}${base === '/' ? '/' : `${base}/`}`;
+}
+
 /** Share text for the "brag" link. */
-export function shareText(results: Results): string {
+export function shareText(results: Results, link: string = siteUrl()): string {
   const date = formatRoundDate(results.roundId);
   const mine = results.mine;
   if (!mine) {
     return results.winner
-      ? `Lowque ${date}: the loneliest number was ${results.winner.number}. lowque.app`
-      : `Lowque ${date}: nobody was lonely. lowque.app`;
+      ? `Lowque ${date}: the loneliest number was ${results.winner.number}. ${link}`
+      : `Lowque ${date}: nobody was lonely. ${link}`;
   }
   const verdict = mine.tier === 1 ? 'Loneliest. I won.' : mine.tier ? 'Solo.' : 'Crowded.';
-  return `Lowque ${date}: I picked ${mine.number}. ${verdict} lowque.app`;
+  return `Lowque ${date}: I picked ${mine.number}. ${verdict} ${link}`;
 }
 
 export const MAX_DOTS = 12;

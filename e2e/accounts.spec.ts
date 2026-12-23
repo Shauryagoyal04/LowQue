@@ -1,6 +1,7 @@
-// Sessions, sign-in merge, logout and display names through the Vite proxy (same origin cookie).
+// Sessions (bearer token in localStorage), sign-in merge, logout and display names, through the
+// Vite dev proxy.
 import { expect, test, type Page } from '@playwright/test';
-import { guest, pickViaUi, scenario, shot, state } from './helpers';
+import { api, guest, pickViaUi, scenario, shot, state, tokenOf, TOKEN_KEY } from './helpers';
 
 async function devSignIn(page: Page, email: string) {
   const form = page.getByRole('form', { name: 'Dev sign in' });
@@ -13,31 +14,97 @@ test.beforeEach(async ({ request }) => {
   await scenario(request, '2026-12-14T10:00:00Z');
 });
 
-test('session cookie is httpOnly, SameSite=Lax and survives reloads', async ({ page, context }) => {
+test('bearer session token: stored in localStorage, sent on every call, survives reloads', async ({ page, context, browser, baseURL }) => {
+  const apiCalls: { url: string; auth: string | undefined }[] = [];
+  page.on('request', (r) => {
+    if (new URL(r.url()).pathname.startsWith('/api/')) apiCalls.push({ url: r.url(), auth: r.headers()['authorization'] });
+  });
   await page.goto('/');
-  const name1 = (await state(page)).me.displayName;
-  const cookies = await context.cookies();
-  const sid = cookies.find((c) => c.name === 'lq_sid')!;
-  expect(sid).toBeTruthy();
-  expect(sid.httpOnly).toBe(true);
-  expect(sid.sameSite).toBe('Lax');
-  expect(sid.domain).toBe('localhost'); // set through the proxy on the frontend origin
-  expect(sid.expires - Date.now() / 1000).toBeGreaterThan(399 * 24 * 3600);
-  expect(await page.evaluate(() => document.cookie)).not.toContain('lq_sid');
+  await expect(page.locator('.me-chip')).toBeVisible();
+  const token = await tokenOf(page);
+  expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/); // 32 random bytes, base64url
+  const me1 = (await state(page)).me;
+  // No cookies at all: the session lives only in the token.
+  expect(await context.cookies()).toEqual([]);
+  expect(await page.evaluate(() => document.cookie)).toBe('');
+
+  // Reload: same token, same player, and every API call now carries it.
+  apiCalls.length = 0;
   await page.reload();
-  await expect(page.locator('.me-chip')).toContainText(name1);
+  await expect(page.locator('.me-chip')).toContainText(me1.displayName);
+  expect(await tokenOf(page)).toBe(token);
+  expect(apiCalls.length).toBeGreaterThan(0);
+  for (const c of apiCalls) expect(c.auth, c.url).toBe(`Bearer ${token}`);
+  expect((await state(page)).me.id).toBe(me1.id);
+
+  // A separate browser context has its own storage: a different guest with a different token.
+  const other = await guest(browser, baseURL!);
+  await other.page.goto('/');
+  await expect(other.page.locator('.me-chip')).toBeVisible();
+  const otherToken = await tokenOf(other.page);
+  expect(otherToken).toBeTruthy();
+  expect(otherToken).not.toBe(token);
+  expect((await state(other.page)).me.id).not.toBe(me1.id);
+  await other.ctx.close();
+
+  // A bogus token is replaced by a fresh guest session, not an error.
+  await page.evaluate((k) => window.localStorage.setItem(k, 'not-a-real-token'), TOKEN_KEY);
+  await page.reload();
+  await expect(page.locator('.me-chip')).toBeVisible();
+  const fresh = await tokenOf(page);
+  expect(fresh).not.toBe('not-a-real-token');
+  expect(fresh).not.toBe(token);
+  expect((await state(page)).me.id).not.toBe(me1.id);
+});
+
+test('sign-in keeps the token, logout swaps it for a new guest token', async ({ page }) => {
+  await page.goto('/glow-up');
+  await expect(page.getByRole('textbox', { name: 'name' })).not.toHaveValue('');
+  const guestToken = await tokenOf(page);
+  const guestId = (await state(page)).me.id;
+
+  await page.getByRole('button', { name: 'sign in', exact: true }).click();
+  const [res] = await Promise.all([
+    page.waitForResponse((r) => r.url().endsWith('/api/auth/dev')),
+    devSignIn(page, 'tok@e2e.test'),
+  ]);
+  expect(res.request().headers()['authorization']).toBe(`Bearer ${guestToken}`);
+  const body = await res.json();
+  expect(body.token).toBe(guestToken);
+  expect(body.me).toMatchObject({ id: guestId, isGuest: false });
+  expect(await tokenOf(page)).toBe(guestToken);
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'sign out' })).toBeVisible();
+  expect((await state(page)).me).toMatchObject({ id: guestId, isGuest: false });
+
+  const [out] = await Promise.all([
+    page.waitForResponse((r) => r.url().endsWith('/api/auth/logout')),
+    page.getByRole('button', { name: 'sign out' }).click(),
+  ]);
+  const outBody = await out.json();
+  expect(outBody.token).toBeTruthy();
+  expect(outBody.token).not.toBe(guestToken);
+  expect(out.headers()['x-session-token']).toBe(outBody.token);
+  await expect(page.getByRole('button', { name: 'sign in', exact: true })).toBeVisible();
+  expect(await tokenOf(page)).toBe(outBody.token);
+  const after = (await state(page)).me;
+  expect(after.isGuest).toBe(true);
+  expect(after.id).not.toBe(guestId);
+  expect(after.id).toBe(outBody.me.id);
+  await page.reload();
+  expect((await state(page)).me.id).toBe(after.id);
 });
 
 test('guest picks, then signs in to an existing account that picked the same round: account pick kept', async ({ browser, baseURL }) => {
   // Existing account "alice" picked 7 today (in another browser).
   const a = await guest(browser, baseURL!);
   await a.page.goto('/');
-  await expect(a.page.locator('.me-chip')).toBeVisible(); // guest session cookie exists
-  const login = await a.page.request.post('/api/auth/dev', { data: { email: 'alice@e2e.test', name: 'alice' } });
+  await expect(a.page.locator('.me-chip')).toBeVisible(); // guest session token stored
+  const login = await api(a.page).post('/api/auth/dev', { data: { email: 'alice@e2e.test', name: 'alice' } });
   expect(login.status()).toBe(200);
   const alice = (await login.json()).me;
   expect(alice.isGuest).toBe(false);
-  const ap = await a.page.request.post('/api/pick', { data: { number: '7' } });
+  const ap = await api(a.page).post('/api/pick', { data: { number: '7' } });
   expect(ap.status()).toBe(201);
   expect((await state(a.page)).me.id).toBe(alice.id);
 
@@ -146,11 +213,11 @@ test('display name: invalid, blocked, taken, success', async ({ page }) => {
     ["Robert'); DROP TABLE players;--", 'invalid_name'],
     ['ज़ोया', 'invalid_name'],
   ] as const) {
-    const r = await page.request.patch('/api/me', { data: { displayName: name } });
+    const r = await api(page).patch('/api/me', { data: { displayName: name } });
     expect(r.status(), name).toBe(400);
     expect((await r.json()).error).toBe(code);
   }
-  const ok = await page.request.patch('/api/me', { data: { displayName: 'DROP_TABLE_players' } });
+  const ok = await api(page).patch('/api/me', { data: { displayName: 'DROP_TABLE_players' } });
   expect(ok.status()).toBe(200);
-  expect((await (await page.request.get('/api/stats')).json()).heatmap).toHaveLength(100); // DB fine
+  expect((await (await api(page).get('/api/stats')).json()).heatmap).toHaveLength(100); // DB fine
 });

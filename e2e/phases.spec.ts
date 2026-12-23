@@ -1,6 +1,6 @@
 // Home screen in each phase of the IST day, against the seeded backend.
 import { expect, test } from '@playwright/test';
-import { expectNoHorizontalOverflow, scenario, setClock, shot, state, tapNumber } from './helpers';
+import { api, expectNoHorizontalOverflow, scenario, setClock, shot, state, tapNumber } from './helpers';
 
 test.describe('pick phase (15:30 IST)', () => {
   test.beforeEach(async ({ request }) => {
@@ -9,7 +9,7 @@ test.describe('pick phase (15:30 IST)', () => {
 
   test('banner, keypad + keyboard entry, lock, reload, no second pick', async ({ page }) => {
     await page.goto('/');
-    const latest = await (await page.request.get('/api/results/latest')).json();
+    const latest = await (await api(page).get('/api/results/latest')).json();
     expect(latest.roundId).toBe('2026-12-13');
 
     // Banner shows the seeded winner and message.
@@ -76,7 +76,7 @@ test.describe('pick phase (15:30 IST)', () => {
     expect((await state(page)).myPick).toBe(14);
 
     // A second pick is impossible: no keypad in the UI and the API refuses.
-    const second = await page.request.post('/api/pick', { data: { number: '15' } });
+    const second = await api(page).post('/api/pick', { data: { number: '15' } });
     expect(second.status()).toBe(409);
     expect((await second.json()).error).toBe('already_picked');
   });
@@ -119,7 +119,7 @@ test.describe('closed phase', () => {
 
     const s = await state(page);
     expect(s).toMatchObject({ phase: 'closed', defaultView: 'countdown', myPick: 21, openRound: { id: '2026-12-14' } });
-    const pick = await page.request.post('/api/pick', { data: { number: '3' } });
+    const pick = await api(page).post('/api/pick', { data: { number: '3' } });
     expect(pick.status()).toBe(409);
     expect((await pick.json()).error).toBe('round_closed');
     await expectNoHorizontalOverflow(page);
@@ -131,7 +131,7 @@ test.describe('results phase (23:15 IST)', () => {
   test('results by default, dot chart, winner, PICK FOR TOMORROW', async ({ page, request }) => {
     await scenario(request, '2026-12-14T17:45:00Z');
     await page.goto('/');
-    const latest = await (await page.request.get('/api/results/latest')).json();
+    const latest = await (await api(page).get('/api/results/latest')).json();
     expect(latest.roundId).toBe('2026-12-14');
 
     await expect(page.getByText('the loneliest number was')).toBeVisible();
@@ -209,9 +209,9 @@ test('streak: three days in a row shows the +3 bonus and the 3d chip', async ({ 
   await scenario(request, '2026-12-12T06:00:00Z', false);
   await page.goto('/');
   await expect(page.locator('.me-chip')).toBeVisible();
-  expect((await page.request.post('/api/pick', { data: { number: '11' } })).status()).toBe(201);
+  expect((await api(page).post('/api/pick', { data: { number: '11' } })).status()).toBe(201);
   await setClock(request, '2026-12-13T06:00:00Z');
-  expect((await page.request.post('/api/pick', { data: { number: '12' } })).status()).toBe(201);
+  expect((await api(page).post('/api/pick', { data: { number: '12' } })).status()).toBe(201);
   await setClock(request, '2026-12-14T06:00:00Z');
   await page.reload();
   await expect(page.locator('.me-chip')).toContainText('2d');

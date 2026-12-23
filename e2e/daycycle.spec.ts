@@ -1,7 +1,7 @@
 // A whole day with several real guests: pick, close, reveal, rewards, the glow-up shop,
 // the winner's banner message and moderation.
 import { expect, test, type Page } from '@playwright/test';
-import { ADMIN_TOKEN, expectNoHorizontalOverflow, guest, pickViaUi, scenario, setClock, shot, state } from './helpers';
+import { ADMIN_TOKEN, api, expectNoHorizontalOverflow, guest, pickViaUi, scenario, setClock, shot, state } from './helpers';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -26,7 +26,7 @@ test('full day cycle: six guests, reveal, tiers, coins, shop, banner', async ({ 
     await pickViaUi(g.page, picks[n]);
   }
   // F tries to pick again (twice-attempt): refused, original pick stays.
-  const again = await p.F.request.post('/api/pick', { data: { number: '4' } });
+  const again = await api(p.F).post('/api/pick', { data: { number: '4' } });
   expect(again.status()).toBe(409);
   expect((await again.json()).error).toBe('already_picked');
   expect((await state(p.F)).openRound.players).toBe(6);
@@ -71,7 +71,7 @@ test('full day cycle: six guests, reveal, tiers, coins, shop, banner', async ({ 
   await expect(chart.locator('[data-n="5"]')).toHaveClass(/dots__col--mine/);
   await expect(chart.locator('[data-n="4"]')).toHaveClass(/dots__col--winner/);
   await expect(chart.locator('[data-n="9"]')).toHaveClass(/dots__col--unique/);
-  const res = await (await p.A.request.get('/api/results/latest')).json();
+  const res = await (await api(p.A).get('/api/results/latest')).json();
   expect(res).toMatchObject({ roundId: '2026-12-20', players: 6, uniqueCount: 3, winner: { number: 4 } });
   await shot(p.F, '09-results-you-won');
   await shot(p.A, '10-results-crowded');
@@ -135,12 +135,12 @@ test('full day cycle: six guests, reveal, tiers, coins, shop, banner', async ({ 
   await expect(banner.getByRole('link', { name: /sign in to claim your coins/ })).toBeVisible();
   await expect(banner.getByRole('button', { name: /say something/ })).toHaveCount(0);
   // The API still refuses a guest message.
-  const guestMsg = await f.request.post('/api/banner/message', { data: { message: 'hello world' } });
+  const guestMsg = await api(f).post('/api/banner/message', { data: { message: 'hello world' } });
   expect(guestMsg.status()).toBe(401);
   await shot(f, '14-banner-guest-winner');
 
   // Others can't post.
-  const notHolder = await p.A.request.post('/api/banner/message', { data: { message: 'me me me' } });
+  const notHolder = await api(p.A).post('/api/banner/message', { data: { message: 'me me me' } });
   expect(notHolder.status()).toBe(403);
   await p.A.goto('/');
   await expect(p.A.getByLabel("last night's winner").getByRole('button', { name: /say something/ })).toHaveCount(0);
@@ -213,6 +213,6 @@ test('full day cycle: six guests, reveal, tiers, coins, shop, banner', async ({ 
   expect(s.banner).toMatchObject({ hidden: true, message: null });
   expect(s.me.coins).toBe(1000); // winner keeps coins
   await shot(f, '16-banner-hidden');
-  const post = await f.request.post('/api/banner/message', { data: { message: 'back again' } });
+  const post = await api(f).post('/api/banner/message', { data: { message: 'back again' } });
   expect(post.status()).toBe(403);
 });

@@ -8,10 +8,11 @@ lowque/
   package.json        # workspaces: ["backend","frontend"], scripts: dev, test, build
   SPEC.md
   README.md
-  backend/            # Node 22, TypeScript, Fastify 5, better-sqlite3, vitest
+  backend/            # Node 22, TypeScript, Fastify 5, Postgres (pg; PGlite locally/in tests), vitest
   frontend/           # Vite 6, React 19, TypeScript, vitest + @testing-library/react
 ```
 Backend dev port 8787. Frontend dev port 5173 with Vite proxy `/api` -> `http://localhost:8787`.
+In production the frontend is static (GitHub Pages, optionally under a base path such as `/LowQue/`) and calls the backend on another origin (`VITE_API_BASE`); see DEPLOY_CONTRACT.md.
 
 ## 1. Time and rounds (all in IST = UTC+05:30, no DST)
 
@@ -56,15 +57,18 @@ Coins:
 
 ## 4. Players, guests and auth
 
-- First request without a valid session cookie creates a guest player and sets signed httpOnly cookie `lq_sid` (SameSite=Lax, 400 days). Session → player id.
+- Sessions are bearer tokens (no cookies). Clients send `Authorization: Bearer <token>` on every request. A request without a valid token creates a guest player + session and returns the new token in the response header `X-Session-Token`. Session → player id.
+- Tokens are 32 random bytes, base64url; the DB stores only their SHA-256 hash. The frontend keeps the token in `localStorage['lowque.token']` (memory fallback if storage throws).
+- `X-Session-Token` is also returned whenever the session changes (sign-in, merge, logout). CORS allows the origins in `CORS_ORIGIN`, allows headers `Authorization, Content-Type`, exposes `X-Session-Token`, no credentials.
 - Guest gets a generated display name: Adjective + Noun + 2 digits, e.g. `CosmicMango42`, unique.
 - Default avatar: `{ bg: "lime", face: "yellow", hat: "none", eyes: "dot" }`.
 - `POST /api/auth/google { credential }`: verify Google ID token (google-auth-library, audience `GOOGLE_CLIENT_ID`). If no client id configured → 501 `google_not_configured`.
-- `POST /api/auth/dev { email, name }`: only when env `DEV_AUTH=1`; simulates Google sign-in with `sub = "dev:" + email`. Used by tests and local dev.
+- Auth endpoints (`/api/auth/google`, `/api/auth/dev`, `/api/auth/logout`) return `{ me, token }`.
+- `POST /api/auth/dev { email, name }`: only when env `DEV_AUTH=1` (never with NODE_ENV=production); simulates Google sign-in with `sub = "dev:" + email`. Used by tests and local dev.
 - Sign-in merge (guest G signs in to Google identity S):
   - If no player with google sub S exists: G becomes that account (set googleSub, email). Coins stop being pending.
-  - If account A exists: move G's coin_tx and picks into A, except if both picked in the same round → A's pick kept, G's dropped. A.streak = max(A, G), lastPickRound = max. Session now points to A. G deleted.
-- `POST /api/auth/logout`: new guest session (fresh guest).
+  - If account A exists: move G's coin_tx and picks into A, except if both picked in the same round → A's pick kept, G's dropped. A.streak = max(A, G), lastPickRound = max. Session now points to A. G deleted. Sign-in keeps the same token (the session is re-pointed, not replaced).
+- `POST /api/auth/logout`: new guest session (fresh guest) with a new token, returned in the body and `X-Session-Token`.
 
 ## 5. Display name, avatar and shop
 
@@ -88,7 +92,7 @@ Coins:
 
 ## 7. Endpoints (JSON, all under /api)
 
-`GET /api/health` → `{ ok: true }`
+`GET /api/health` → `{ ok: true, db: true }` (pings the database; 503 `{ ok: false, db: false }` if it does not answer). Creates no session.
 
 `GET /api/state` →
 ```json
@@ -143,15 +147,15 @@ Rate limit: 60 req/min per IP on POST routes (in-memory) → 429 `rate_limited`.
 ## 8. Env (backend/.env.example)
 ```
 PORT=8787
-DATABASE_PATH=./data/lowque.db
-SESSION_SECRET=change-me-to-a-long-random-string
+DATABASE_URL=                # postgres://... (Neon in production), pglite://<dir>, pglite://memory; unset = pglite ./data/pglite (NODE_ENV=test: memory; production: required)
 GOOGLE_CLIENT_ID=
 ADMIN_TOKEN=change-me
 DEV_AUTH=1
-CORS_ORIGIN=http://localhost:5173
+CORS_ORIGIN=http://localhost:5173   # comma-separated allowed origins
 FAKE_NOW=
+TRUST_PROXY=
 ```
-Frontend (frontend/.env.example): `VITE_GOOGLE_CLIENT_ID=`
+Frontend (frontend/.env.example, baked in at build time): `VITE_GOOGLE_CLIENT_ID=`, `VITE_API_BASE=` (backend origin; empty = same origin / dev proxy), `VITE_BASE_PATH=` (Vite base + router basename, e.g. `/LowQue/`; empty = `/`). The build also writes `dist/404.html` (a copy of index.html) for GitHub Pages deep links.
 
 Seed script `npm run seed -w backend` creates ~14 past revealed rounds with fake players and picks so every screen has data.
 

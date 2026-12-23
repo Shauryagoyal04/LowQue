@@ -1,6 +1,6 @@
 // Stats, old results, unrevealed rounds, 404.
 import { expect, test } from '@playwright/test';
-import { expectNoHorizontalOverflow, scenario, shot } from './helpers';
+import { api, expectNoHorizontalOverflow, scenario, shot } from './helpers';
 
 test.beforeEach(async ({ request }) => {
   await scenario(request, '2026-12-14T10:00:00Z');
@@ -9,7 +9,7 @@ test.beforeEach(async ({ request }) => {
 test('stats page renders seeded data', async ({ page }) => {
   await page.goto('/');
   await page.getByRole('link', { name: /Glow up your avatar/ }).waitFor();
-  const stats = await (await page.request.get('/api/stats')).json();
+  const stats = await (await api(page).get('/api/stats')).json();
   await page.goto('/stats');
   await expect(page.getByRole('heading', { name: 'Nerd stats' })).toBeVisible();
   const records = page.getByRole('region', { name: 'records' });
@@ -29,6 +29,7 @@ test('stats page renders seeded data', async ({ page }) => {
 });
 
 test('old round results via /results/:roundId, and a no-winner round', async ({ page }) => {
+  // Anonymous reads before any page load (no token: the backend just makes a throwaway guest).
   const stats = await (await page.request.get('/api/stats')).json();
   const old = await (await page.request.get('/api/results/2026-12-05')).json();
   await page.goto('/results/2026-12-05');
@@ -78,5 +79,8 @@ test('brag copies share text', async ({ page, context }) => {
   await page.goto('/results/2026-12-13');
   await page.getByRole('button', { name: 'brag' }).click();
   await expect(page.getByText('copied. go flex.')).toBeVisible();
-  expect(await page.evaluate(() => navigator.clipboard.readText())).toMatch(/^Lowque 13 Dec: /);
+  const text = await page.evaluate(() => navigator.clipboard.readText());
+  expect(text).toMatch(/^Lowque 13 Dec: /);
+  // The link is the site's own home page (origin + base path), not a hard-coded domain.
+  expect(text.endsWith(` ${new URL('/', page.url()).href}`)).toBe(true);
 });

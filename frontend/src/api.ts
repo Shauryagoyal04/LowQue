@@ -1,4 +1,5 @@
-// Typed client for the Lowque API (SPEC section 7). All calls send cookies.
+// Typed client for the Lowque API (SPEC section 7). Auth is a bearer session token kept in
+// localStorage (see DEPLOY_CONTRACT.md); the backend may live on another origin (VITE_API_BASE).
 
 export type ColourName = 'lime' | 'yellow' | 'pale' | 'pink' | 'white';
 export type BgValue = 'lime' | 'yellow' | 'pale' | 'pink';
@@ -152,41 +153,147 @@ export class ApiError extends Error {
   }
 }
 
-/**
- * The very first API call of a page load may create the guest session (Set-Cookie). Pages that
- * fire several calls at once (glow-up: /shop + /me, stats: /stats + /me) would otherwise each
- * create a different guest, and the page would show one guest's data while the cookie points at
- * another. So every call waits for the first one to finish (capped, in case it hangs).
- */
-let sessionReady: Promise<void> | null = null;
-const SESSION_WAIT_MS = 4000;
+// ---------------------------------------------------------------------------------------------
+// Config: API origin (VITE_API_BASE, '' = same origin) and the bearer session token.
+// ---------------------------------------------------------------------------------------------
+
+/** Join VITE_API_BASE and an /api path, tolerating trailing slashes on the base. */
+export function apiUrl(path: string, base: string = import.meta.env.VITE_API_BASE ?? ''): string {
+  const b = base.trim().replace(/\/+$/, '');
+  return `${b}/api${path}`;
+}
+
+export const TOKEN_KEY = 'lowque.token';
+let memoryToken: string | null = null;
+
+export function getToken(): string | null {
+  try {
+    return window.localStorage.getItem(TOKEN_KEY) ?? memoryToken;
+  } catch {
+    return memoryToken;
+  }
+}
+
+export function setToken(token: string | null): void {
+  memoryToken = token;
+  try {
+    if (token) window.localStorage.setItem(TOKEN_KEY, token);
+    else window.localStorage.removeItem(TOKEN_KEY);
+  } catch {
+    // storage blocked (private mode, sandboxed iframe): the in-memory copy is used instead
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// "Server is waking up" signal. The free backend sleeps when idle and can take about a minute to
+// boot. Any request pending longer than WAKE_HINT_MS (or being retried) flips this on so the
+// loading UI can explain the wait.
+// ---------------------------------------------------------------------------------------------
+
+export const WAKE_HINT_MS = 3000;
+/** Total time we keep retrying a request that hits a sleeping/booting server. */
+export const RETRY_BUDGET_MS = 90_000;
+const RETRY_STATUSES = new Set([502, 503, 504]);
+
+let slowCount = 0;
+const wakeListeners = new Set<() => void>();
+function emitWake() {
+  for (const l of wakeListeners) l();
+}
+export function isServerWaking(): boolean {
+  return slowCount > 0;
+}
+export function subscribeServerWaking(listener: () => void): () => void {
+  wakeListeners.add(listener);
+  return () => {
+    wakeListeners.delete(listener);
+  };
+}
+
+function backoffMs(attempt: number): number {
+  return Math.min(1000 * 2 ** attempt, 8000);
+}
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+// ---------------------------------------------------------------------------------------------
+// Session gate. A request without a valid token makes the backend create a new guest. Pages that
+// fire several calls at once (glow-up: /shop + /me, stats: /stats + /me) would otherwise each create
+// a different guest. So until one response has confirmed a session (handed us a token, or accepted
+// the one we sent), requests go one at a time; after that they run in parallel.
+// ---------------------------------------------------------------------------------------------
+
+let sessionConfirmed = false;
+let gate: Promise<void> | null = null;
+/** Upper bound on how long queued calls wait for the leader (it may be retrying a cold start). */
+const GATE_CAP_MS = RETRY_BUDGET_MS + 15_000;
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
-  if (sessionReady) {
-    await sessionReady;
-    return send<T>(method, path, body);
-  }
+  while (gate && !sessionConfirmed) await gate;
+  if (sessionConfirmed) return send<T>(method, path, body);
   const first = send<T>(method, path, body);
-  const settled = first.then(
+  let release!: () => void;
+  const g: Promise<void> = new Promise<void>((r) => (release = r));
+  gate = g;
+  const timer = setTimeout(() => {
+    // the leader hangs: let the others go rather than freeze the page
+    sessionConfirmed = true;
+    release();
+  }, GATE_CAP_MS);
+  first.then(
     () => undefined,
     () => undefined,
-  );
-  sessionReady = Promise.race([settled, new Promise<void>((r) => setTimeout(r, SESSION_WAIT_MS))]);
+  ).finally(() => {
+    clearTimeout(timer);
+    if (gate === g) gate = null;
+    release();
+  });
   return first;
 }
 
 async function send<T>(method: string, path: string, body?: unknown): Promise<T> {
-  let res: Response;
+  const started = Date.now();
+  let slow = false;
+  const slowTimer = setTimeout(() => {
+    slow = true;
+    slowCount++;
+    emitWake();
+  }, WAKE_HINT_MS);
   try {
-    res = await fetch(`/api${path}`, {
-      method,
-      credentials: 'include',
-      headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-    });
-  } catch {
-    throw new ApiError(0, 'network_error', 'Could not reach the server.');
+    for (let attempt = 0; ; attempt++) {
+      const sentToken = getToken();
+      let res: Response | null = null;
+      try {
+        res = await fetch(apiUrl(path), {
+          method,
+          headers: {
+            ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+            ...(sentToken ? { Authorization: `Bearer ${sentToken}` } : {}),
+          },
+          body: body !== undefined ? JSON.stringify(body) : undefined,
+        });
+      } catch {
+        res = null; // network error, or a CORS-less 502 page from the host while it boots
+      }
+      const retryable = res === null || RETRY_STATUSES.has(res.status);
+      const wait = backoffMs(attempt);
+      if (retryable && Date.now() - started + wait <= RETRY_BUDGET_MS) {
+        await sleep(wait);
+        continue;
+      }
+      if (res === null) throw new ApiError(0, 'network_error', 'Could not reach the server.');
+      return await handle<T>(res, path, sentToken);
+    }
+  } finally {
+    clearTimeout(slowTimer);
+    if (slow) {
+      slowCount--;
+      emitWake();
+    }
   }
+}
+
+async function handle<T>(res: Response, path: string, sentToken: string | null): Promise<T> {
+  const headerToken = res.headers?.get?.('X-Session-Token') ?? null;
   const text = await res.text();
   let data: unknown = null;
   if (text) {
@@ -195,6 +302,19 @@ async function send<T>(method: string, path: string, body?: unknown): Promise<T>
     } catch {
       data = null;
     }
+  }
+  const bodyToken =
+    res.ok && path.startsWith('/auth/') && data && typeof (data as { token?: unknown }).token === 'string'
+      ? (data as { token: string }).token
+      : null;
+  const newToken = bodyToken ?? headerToken;
+  if (newToken) {
+    setToken(newToken);
+    sessionConfirmed = true;
+  } else if (path === '/auth/logout' && res.ok) {
+    setToken(null); // no replacement handed back: the next request starts a fresh guest
+  } else if (sentToken && res.status !== 401) {
+    sessionConfirmed = true; // the server accepted the token we already had
   }
   if (!res.ok) {
     const err = (data ?? {}) as { error?: string; message?: string };

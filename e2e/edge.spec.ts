@@ -66,7 +66,7 @@ test.describe('rate limit (own backend with NODE_ENV=development)', () => {
         NODE_ENV: 'development',
         PORT: String(port),
         HOST: '127.0.0.1',
-        DATABASE_PATH: path.join(dir, 'rl.db'),
+        DATABASE_URL: `pglite://${path.join(dir, 'pglite')}`,
         DEV_AUTH: '0',
         E2E_TEST_CONTROL: '0',
         GOOGLE_CLIENT_ID: '',

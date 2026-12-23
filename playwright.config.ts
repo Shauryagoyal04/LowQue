@@ -1,6 +1,7 @@
-// End-to-end tests: a real Chromium against the real backend (temp SQLite DB, DEV_AUTH,
-// seeded data, frozen FAKE_NOW) behind the Vite dev server's /api proxy (same origin, so
-// the SameSite=Lax session cookie behaves exactly as in local dev).
+// End-to-end tests: a real Chromium against the real backend (PGlite Postgres in a temp
+// directory, DEV_AUTH, seeded data, frozen FAKE_NOW) behind the Vite dev server's /api proxy.
+// Sessions are bearer tokens in localStorage (DEPLOY_CONTRACT.md). e2e/prod.spec.ts also
+// builds the production bundle and runs it cross-origin under a GitHub-Pages-like base path.
 //
 //   npm run test:e2e
 //
@@ -14,7 +15,10 @@ import path from 'node:path';
 
 const API_PORT = Number(process.env.E2E_API_PORT || 8788);
 const WEB_PORT = Number(process.env.E2E_WEB_PORT || 5174);
-export const E2E_DB = process.env.E2E_DB || path.join(os.tmpdir(), 'lowque-e2e', 'lowque-e2e.db');
+// PGlite data directory (seed and server are separate processes, so not pglite://memory).
+// Wiped by the backend webServer command (not here: this file is also loaded by every worker).
+export const E2E_DB_DIR = process.env.E2E_DB_DIR || path.join(os.tmpdir(), 'lowque-e2e', 'pglite');
+const wipeDbDir = `node -e "require('fs').rmSync(${JSON.stringify(E2E_DB_DIR).replace(/"/g, '\\"')}, { recursive: true, force: true })"`;
 export const ADMIN_TOKEN = 'e2e-admin-token';
 
 // Use Playwright's own Chromium when it is installed; otherwise fall back to a system Chrome
@@ -37,8 +41,7 @@ function chromePath(): string | undefined {
 const backendEnv = {
   PORT: String(API_PORT),
   HOST: '127.0.0.1',
-  DATABASE_PATH: E2E_DB,
-  SESSION_SECRET: 'e2e-session-secret-e2e-session-secret',
+  DATABASE_URL: `pglite://${E2E_DB_DIR}`,
   GOOGLE_CLIENT_ID: '',
   ADMIN_TOKEN,
   DEV_AUTH: '1',
@@ -67,7 +70,7 @@ export default defineConfig({
   },
   webServer: [
     {
-      command: 'npx tsx src/seed.ts && npx tsx src/index.ts',
+      command: `${wipeDbDir} && npx tsx src/seed.ts && npx tsx src/index.ts`,
       cwd: path.join(__dirname, 'backend'),
       url: `http://127.0.0.1:${API_PORT}/api/health`,
       env: backendEnv,

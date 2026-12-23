@@ -5,6 +5,7 @@ import type { AvatarParts, GameState, Me, Results, Shop, Stats } from '../api';
 export interface Reply {
   status?: number;
   body?: unknown;
+  headers?: Record<string, string>;
 }
 export type Handler = Reply | ((ctx: { body: any; path: string; method: string }) => Reply | Promise<Reply>);
 
@@ -13,6 +14,9 @@ export interface Call {
   path: string;
   body: any;
   credentials?: RequestCredentials;
+  /** Value of the Authorization header sent, if any. */
+  authorization?: string;
+  url: string;
 }
 
 /** Install a mocked global fetch. Routes are keyed "METHOD /api/path". */
@@ -24,7 +28,8 @@ export function mockApi(initial: Record<string, Handler> = {}) {
     const path = new URL(url, 'http://localhost').pathname;
     const method = (init?.method ?? 'GET').toUpperCase();
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;
-    calls.push({ method, path, body, credentials: init?.credentials });
+    const authorization = new Headers(init?.headers).get('Authorization') ?? undefined;
+    calls.push({ method, path, body, credentials: init?.credentials, authorization, url });
     const h = routes[`${method} ${path}`];
     let reply: Reply;
     if (!h) reply = { status: 404, body: { error: 'not_found', message: `no mock for ${method} ${path}` } };
@@ -35,6 +40,7 @@ export function mockApi(initial: Record<string, Handler> = {}) {
       ok: status >= 200 && status < 300,
       status,
       statusText: '',
+      headers: new Headers(reply.headers ?? {}),
       text: async () => text,
       json: async () => JSON.parse(text),
     } as unknown as Response;

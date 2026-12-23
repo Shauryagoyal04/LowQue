@@ -1,5 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { appendDigit, backspace, closedRevealTarget, dotCount, dotKind, formatCountdown, formatRoundDate, myResultLine, shareText } from './lib';
+import {
+  appendDigit,
+  backspace,
+  closedRevealTarget,
+  dotCount,
+  dotKind,
+  formatCountdown,
+  formatRoundDate,
+  myResultLine,
+  routerBasename,
+  shareText,
+  siteUrl,
+} from './lib';
 import { makeResults } from './test/mockApi';
 
 describe('number entry rules', () => {
@@ -94,11 +106,25 @@ describe('results copy', () => {
     expect(myResultLine({ number: 2, count: 41, tier: null, coins: 0, streak: 1 })).toBe('You said 2. So did 40 others.');
   });
   it('share text', () => {
-    expect(shareText(makeResults())).toBe('Lowque 13 Dec: I picked 14. Crowded. lowque.app');
-    expect(shareText(makeResults({ mine: null }))).toBe('Lowque 13 Dec: the loneliest number was 7. lowque.app');
-    expect(shareText(makeResults({ mine: { number: 9, count: 1, tier: 2, coins: 100, streak: 1 } }))).toBe(
+    expect(shareText(makeResults(), 'lowque.app')).toBe('Lowque 13 Dec: I picked 14. Crowded. lowque.app');
+    expect(shareText(makeResults({ mine: null }), 'lowque.app')).toBe('Lowque 13 Dec: the loneliest number was 7. lowque.app');
+    expect(shareText(makeResults({ mine: { number: 9, count: 1, tier: 2, coins: 100, streak: 1 } }), 'lowque.app')).toBe(
       'Lowque 13 Dec: I picked 9. Solo. lowque.app',
     );
+  });
+  it('share text links to the app under its base path by default', () => {
+    expect(siteUrl('/LowQue/')).toBe(`${window.location.origin}/LowQue/`);
+    expect(siteUrl('/')).toBe(`${window.location.origin}/`);
+    expect(shareText(makeResults({ mine: null, winner: null }))).toBe(`Lowque 13 Dec: nobody was lonely. ${window.location.origin}/`);
+  });
+});
+
+describe('routerBasename', () => {
+  it('strips the trailing slash from Vite BASE_URL', () => {
+    expect(routerBasename('/')).toBe('/');
+    expect(routerBasename('/LowQue/')).toBe('/LowQue');
+    expect(routerBasename('/LowQue')).toBe('/LowQue');
+    expect(routerBasename('./')).toBe('/');
   });
 });
 

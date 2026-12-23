@@ -23,6 +23,11 @@ export function randomName(): string {
   return `${pick(ADJECTIVES)}${pick(NOUNS)}${String(crypto.randomInt(100)).padStart(2, '0')}`;
 }
 
+/** Shorter words + 4 digits, still <= 20 chars (used when random names keep colliding). */
+export function fallbackName(): string {
+  return `${pick(ADJECTIVES)}${pick(NOUNS)}`.slice(0, 16) + String(crypto.randomInt(10000)).padStart(4, '0');
+}
+
 /** Generate a name not rejected by isTaken (case-insensitive uniqueness is the caller's concern). */
 export function generateUniqueName(isTaken: (name: string) => boolean): string {
   for (let i = 0; i < 200; i++) {
@@ -31,7 +36,7 @@ export function generateUniqueName(isTaken: (name: string) => boolean): string {
   }
   // Extremely unlikely fallback: shorter words + random digits, still <= 20 chars.
   for (;;) {
-    const n = `${pick(ADJECTIVES)}${pick(NOUNS)}`.slice(0, 16) + String(crypto.randomInt(10000)).padStart(4, '0');
+    const n = fallbackName();
     if (!isTaken(n)) return n;
   }
 }

@@ -6,4 +6,9 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  try {
+    window.localStorage.clear();
+  } catch {
+    // ignore
+  }
 });

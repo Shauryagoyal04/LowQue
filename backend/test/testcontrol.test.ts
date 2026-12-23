@@ -1,5 +1,7 @@
 // The e2e-only control endpoints must be off unless explicitly enabled, and never in production.
 import { afterEach, describe, expect, it } from 'vitest';
+import { buildApp } from '../src/app.js';
+import { pgConfig, resolveDatabaseUrl } from '../src/db.js';
 import { Client, makeApp, useClockReset } from './helpers.js';
 
 useClockReset();
@@ -79,10 +81,35 @@ describe('production safety switches', () => {
     process.env = { ...env };
   });
 
-  it('refuses to start with a placeholder or short SESSION_SECRET', async () => {
+  it('refuses to start without DATABASE_URL (no silent local database in production)', async () => {
     process.env.NODE_ENV = 'production';
-    await expect(makeApp({ sessionSecret: 'change-me-to-a-long-random-string' })).rejects.toThrow(/SESSION_SECRET/);
-    await expect(makeApp({ sessionSecret: 'short' })).rejects.toThrow(/SESSION_SECRET/);
+    delete process.env.DATABASE_URL;
+    await expect(buildApp({})).rejects.toThrow(/DATABASE_URL/);
+    expect(() => resolveDatabaseUrl(undefined)).toThrow(/DATABASE_URL/);
+    process.env.NODE_ENV = 'development';
+    expect(resolveDatabaseUrl(undefined)).toBe('pglite://./data/pglite');
+    process.env.NODE_ENV = 'test';
+    expect(resolveDatabaseUrl(undefined)).toBe('pglite://memory');
+    expect(resolveDatabaseUrl('postgres://u:p@h/db')).toBe('postgres://u:p@h/db');
+  });
+
+  it('uses verified TLS for Neon-style URLs and in production', async () => {
+    const neon = 'postgresql://u:p@ep-x-pooler.eu-central-1.aws.neon.tech/neondb?sslmode=require&channel_binding=require';
+    const c = pgConfig(neon);
+    expect(c.ssl).toEqual({ rejectUnauthorized: true });
+    expect(c.connectionString).not.toContain('sslmode');
+    expect(pgConfig('postgres://u:p@localhost/db').ssl).toBeUndefined();
+    process.env.NODE_ENV = 'production';
+    expect(pgConfig('postgres://u:p@db.internal/db').ssl).toEqual({ rejectUnauthorized: true });
+    expect(pgConfig('postgres://u:p@db.internal/db?sslmode=disable').ssl).toBeUndefined();
+  });
+
+  it('production CORS defaults to no allowed origins', async () => {
+    process.env.NODE_ENV = 'production';
+    delete process.env.CORS_ORIGIN;
+    const { app } = await makeApp({ corsOrigin: undefined, testControl: true, devAuth: true });
+    const r = await app.inject({ method: 'GET', url: '/api/state', headers: { origin: 'http://localhost:5173' } });
+    expect(r.headers['access-control-allow-origin']).toBeUndefined();
   });
 
   it('turns dev sign-in off and ignores a placeholder admin token', async () => {

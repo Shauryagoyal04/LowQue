@@ -90,7 +90,7 @@ describe('Results view', () => {
   it('brag copies share text', async () => {
     const { user } = show(makeResults());
     await user.click(screen.getByRole('button', { name: 'brag' }));
-    expect(await navigator.clipboard.readText()).toBe('Lowque 13 Dec: I picked 14. Crowded. lowque.app');
+    expect(await navigator.clipboard.readText()).toBe(`Lowque 13 Dec: I picked 14. Crowded. ${window.location.origin}/`);
     expect(screen.getByText('copied. go flex.')).toBeInTheDocument();
   });
 

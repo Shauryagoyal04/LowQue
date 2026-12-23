@@ -71,7 +71,7 @@ describe('Pick view keypad', () => {
     const pick = api.calls.find((c) => c.path === '/api/pick')!;
     expect(pick.method).toBe('POST');
     expect(pick.body).toEqual({ number: '14' });
-    expect(pick.credentials).toBe('include');
+    expect(pick.credentials).toBeUndefined(); // bearer tokens, no cookies
     expect(api.count('POST', '/api/pick')).toBe(1);
   });
 

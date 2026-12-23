@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react';
+import { Link } from 'react-router-dom';
 import { api, ApiError, isWinnerBanner, type Banner, type Me } from '../api';
 import { Avatar } from './Avatar';
 
@@ -72,9 +73,9 @@ export function BannerStrip({ banner, me, lastRoundId = null, onUpdated }: Props
         </p>
         {banner.message && <p className="banner__quote">"{banner.message}"</p>}
         {holder && me?.isGuest && (
-          <a className="banner__say" href="/glow-up">
+          <Link className="banner__say" to="/glow-up">
             sign in to claim your coins and say something
-          </a>
+          </Link>
         )}
         {holder && !me?.isGuest && <BannerMessageForm current={banner.message} onUpdated={onUpdated} />}
       </div>

@@ -1,6 +1,6 @@
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useRef, useSyncExternalStore, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
-import type { Me } from '../api';
+import { isServerWaking, subscribeServerWaking, type Me } from '../api';
 import { Avatar } from './Avatar';
 
 export function Wordmark({ small }: { small?: boolean }) {
@@ -23,13 +23,26 @@ export function MeChip({ me }: { me: Me }) {
   );
 }
 
+/** True while some API call has been pending for a few seconds (the free backend is booting). */
+export function useServerWaking(): boolean {
+  return useSyncExternalStore(subscribeServerWaking, isServerWaking, isServerWaking);
+}
+
 export function Loading({ label = 'counting the lonely ones', dark }: { label?: string; dark?: boolean }) {
+  const waking = useServerWaking();
   return (
     <div className={`state-box${dark ? ' state-box--dark' : ''}`} role="status" aria-live="polite">
       <div className="bouncy" aria-hidden="true">
         <span /> <span /> <span />
       </div>
-      <p>{label}...</p>
+      {waking ? (
+        <>
+          <p className="state-box__title">waking up the server...</p>
+          <p className="state-box__detail">free hosting, big dreams. this can take up to a minute.</p>
+        </>
+      ) : (
+        <p>{label}...</p>
+      )}
     </div>
   );
 }
