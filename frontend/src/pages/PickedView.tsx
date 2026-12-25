@@ -78,9 +78,14 @@ export function PickedView({ state, number, streakBonus, reload }: Props) {
             reveal in <strong className="mono">{formatCountdown(remaining)}</strong>
           </span>
           <span>{formatInt(state.openRound.players)} playing</span>
-          <button type="button" className="help-btn" aria-label="How it works" onClick={() => setShowRules(true)}>
-            ?
-          </button>
+          <span className="footer__end">
+            <Link to="/stats" className="footer-link">
+              stats
+            </Link>
+            <button type="button" className="help-btn" aria-label="How it works" onClick={() => setShowRules(true)}>
+              ?
+            </button>
+          </span>
         </footer>
       </main>
       {signIn && (

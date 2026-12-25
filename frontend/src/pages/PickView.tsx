@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { api, ApiError, type GameState, type PickResponse } from '../api';
 import { BannerStrip } from '../components/BannerStrip';
 import { BackspaceIcon, HowItWorks, MeChip, Wordmark } from '../components/Bits';
@@ -170,9 +171,14 @@ export function PickView({ state, onLocked, reload, onTooLate }: Props) {
             closes in <strong className="mono">{formatCountdown(remaining)}</strong>
           </span>
           <span>{formatInt(state.openRound.players)} playing</span>
-          <button type="button" className="help-btn" aria-label="How it works" onClick={() => setShowRules(true)}>
-            ?
-          </button>
+          <span className="footer__end">
+            <Link to="/stats" className="footer-link">
+              stats
+            </Link>
+            <button type="button" className="help-btn" aria-label="How it works" onClick={() => setShowRules(true)}>
+              ?
+            </button>
+          </span>
         </footer>
       </main>
       {showRules && <HowItWorks onClose={() => setShowRules(false)} />}

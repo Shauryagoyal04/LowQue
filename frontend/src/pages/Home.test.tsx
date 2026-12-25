@@ -8,6 +8,7 @@ describe('Home view switching', () => {
     mockApi({ 'GET /api/state': { body: makeState() } });
     renderApp('/');
     expect(await screen.findByRole('group', { name: 'number keypad' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'stats' })).toHaveAttribute('href', '/stats');
   });
 
   it('shows the Picked view when myPick is set', async () => {
@@ -21,6 +22,7 @@ describe('Home view switching', () => {
     expect(screen.getByRole('link', { name: 'Glow up' })).toHaveAttribute('href', '/glow-up');
     expect(screen.getByRole('button', { name: 'Save with Google' })).toBeInTheDocument();
     expect(screen.getByText(/reveal in/)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'stats' })).toHaveAttribute('href', '/stats');
   });
 
   it('hides Save with Google when signed in', async () => {
@@ -83,6 +85,7 @@ describe('Home view switching', () => {
     renderApp('/');
     expect(await screen.findByRole('timer')).toHaveTextContent(/^00:00:0[12]$/);
     expect(screen.getByText('picking is closed. reveal in')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'stats' })).toHaveAttribute('href', '/stats');
     api.on('GET /api/state', { body: makeState({ defaultView: 'results' }) });
     api.on('GET /api/results/latest', { body: makeResults() });
     await waitFor(() => expect(api.count('GET', '/api/state')).toBeGreaterThanOrEqual(2), { timeout: 4000 });

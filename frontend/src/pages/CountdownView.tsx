@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import type { GameState } from '../api';
 import { HowItWorks, MeChip, Wordmark } from '../components/Bits';
 import { useCountdown, useServerNow } from '../hooks';
@@ -40,9 +41,14 @@ export function CountdownView({ state, reload, tooLate = false }: { state: GameS
         )}
         <footer className="footer">
           <span>reveal at 11:11 PM IST</span>
-          <button type="button" className="help-btn" aria-label="How it works" onClick={() => setRules(true)}>
-            ?
-          </button>
+          <span className="footer__end">
+            <Link to="/stats" className="footer-link">
+              stats
+            </Link>
+            <button type="button" className="help-btn" aria-label="How it works" onClick={() => setRules(true)}>
+              ?
+            </button>
+          </span>
         </footer>
       </main>
       {rules && <HowItWorks onClose={() => setRules(false)} />}

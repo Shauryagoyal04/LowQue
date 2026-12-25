@@ -508,6 +508,17 @@ a {
 .footer strong {
   font-weight: 800;
 }
+.footer__end {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+}
+.footer-link {
+  color: var(--ink);
+  font-weight: 800;
+  text-decoration: underline dashed;
+  text-underline-offset: 4px;
+}
 
 /* ---------- errors / states ---------- */
 .form-error {
